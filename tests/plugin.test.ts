@@ -583,3 +583,65 @@ test("NON_LIVE_CUES filters out multiview and tailgate pre-show placeholders", (
   assert.equal(channels.length, 1);
   assert.ok(channels[0].name.includes("Canelo vs. Crawford"));
 });
+
+test("live matched events slide programme stop forward past baseline duration", () => {
+  resetMocks();
+  const nowMs = Date.now();
+  const started3hAgoIso = new Date(nowMs - 3 * 3600 * 1000).toISOString();
+  const m3u = [
+    "#EXTM3U",
+    '#EXTINF:-1 group-title="Soccer",Belgian Pro League: Anderlecht vs. Standard Liege',
+    "https://a.example.com/anderlecht.m3u8",
+  ].join("\n");
+
+  const scoreboardBody = JSON.stringify({
+    leagues: [{ name: "Belgian Pro League", abbreviation: "BEL" }],
+    events: [
+      {
+        id: "9990001",
+        name: "Anderlecht vs Standard Liege",
+        date: started3hAgoIso,
+        status: { type: { state: "in", shortDetail: "88'" } },
+        competitions: [
+          {
+            competitors: [
+              { homeAway: "home", team: { displayName: "Anderlecht", shortDisplayName: "Anderlecht", abbreviation: "AND" } },
+              { homeAway: "away", team: { displayName: "Standard Liege", shortDisplayName: "Standard", abbreviation: "STD" } },
+            ],
+            broadcasts: [],
+          },
+        ],
+      },
+    ],
+  });
+
+  mockFetchImpl = (req) => ({
+    status: 200,
+    body: req.url.includes("tickarr") ? JSON.stringify({ events: [] }) : m3u,
+  });
+  mockFetchManyImpl = (reqs) =>
+    reqs.map((r) => ({
+      status: 200,
+      body: r.url.includes("bel.1") ? scoreboardBody : JSON.stringify({ events: [] }),
+    }));
+
+  const chRes = handle({
+    path: "/ether/channels.json",
+    settings: {
+      m3uUrl: "https://example.com/live.m3u",
+      selectedGroups: ["Soccer"],
+      tickarrMode: "off",
+      filterMode: "active_events",
+      eventLeadHours: 1,
+      eventAfterHours: 0,
+    },
+  });
+  assert.equal(chRes.status, 200);
+  const channels = (chRes.body as any).channels;
+  assert.equal(channels.length, 1);
+  const progs = channels[0].programmes;
+  const liveProg = progs.find((p: any) => !String(p.title).startsWith("Pregame:"));
+  assert.ok(liveProg, "expected live programme");
+  const stopMs = Date.parse(liveProg.stop);
+  assert.ok(stopMs >= nowMs + 115 * 60 * 1000, `expected sliding stop >= now+115m, got ${liveProg.stop}`);
+});

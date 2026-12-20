@@ -2844,7 +2844,9 @@ function buildMatchedProgrammes(
   const endMs =
     game.state === "post" && game.endedAtMs
       ? Math.max(startMs + 1800 * 1000, game.endedAtMs)
-      : startMs + eventDurationMs(game.sport);
+      : game.state === "in" || game.state === "delayed" || game.isLive
+        ? Math.max(startMs + eventDurationMs(game.sport), nowMs + 2 * 3600 * 1000)
+        : startMs + eventDurationMs(game.sport);
   const preStartMs = startMs - Math.max(0, leadHours) * 3600 * 1000;
   const postEndMs = afterHours > 0 ? endMs + afterHours * 3600 * 1000 : endMs;
 
@@ -2973,7 +2975,7 @@ function feedEventDurationMs(sport: SportKey, title: string): number {
 function eventDurationMs(sport: SportKey): number {
   switch (sport) {
     case "soccer":
-      return 2.0 * 3600 * 1000;
+      return 2.5 * 3600 * 1000;
     case "ncaa":
       return 2.25 * 3600 * 1000;
     case "nba":
