@@ -1,0 +1,69 @@
+{
+  "id": "community.live-events",
+  "version": "0.10.3",
+  "name": "Sports & Live Events",
+  "description": "Unified live sports and PPV event channels with multi-source failover, user-chosen categories, and optional ESPN/Tickarr guide enrichment.",
+  "ether": {
+    "protocol": 1,
+    "minEther": "0.3.21",
+    "kind": "livetv_source",
+    "author": {
+      "name": "drondeseries"
+    },
+    "license": "MIT",
+    "icon": "assets/icon.svg",
+    "summary": "$t:summary",
+    "capabilities": [
+      "livetv_channels",
+      "live_events",
+      "ui"
+    ],
+    "runtime": {
+      "kind": "hosted",
+      "entry": "src/plugin.ts",
+      "limits": {
+        "memoryBytes": 134217728
+      }
+    },
+    "permissions": {
+      "network": [
+        "operator",
+        "site.api.espn.com",
+        "a.espncdn.com",
+        "api.tickarr.com"
+      ],
+      "secrets": [
+        "xtreamPassword",
+        "backupXtreamPassword"
+      ]
+    },
+    "strings": {
+      "en": "i18n/en.json"
+    },
+    "settings": {
+      "$ref": "settings.schema.json"
+    },
+    "contributes": {
+      "channels": {
+        "refresh": "1h",
+        "test": true
+      },
+      "liveFeeds": [
+        {
+          "id": "events",
+          "title": "$t:live_feed_title",
+          "minIntervalSec": 60
+        }
+      ],
+      "pages": [
+        {
+          "group": "streaming",
+          "icon": "tv",
+          "key": "overview",
+          "label": "$t:overview_label",
+          "route": "/ether/view/overview"
+        }
+      ]
+    }
+  }
+}

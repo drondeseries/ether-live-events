@@ -1,0 +1,9 @@
+{
+  "name": "community.live-events",
+  "version": "0.10.3",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test tests/plugin.test.ts"
+  }
+}

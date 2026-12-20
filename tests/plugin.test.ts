@@ -1,0 +1,585 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+
+const kvStore = new Map<string, string>();
+const secrets = new Map<string, string>();
+let fetchCalls: string[] = [];
+let mockFetchImpl: (req: { url: string }) => { status: number; body: string } = () => ({ status: 500, body: "" });
+let mockFetchManyImpl: ((reqs: { url: string }[]) => ({ status: number; body: string } | { error: { message: string } })[]) | null = null;
+
+(globalThis as any).ether = {
+  http: {
+    fetch(req: { url: string }) {
+      fetchCalls.push(req.url);
+      return mockFetchImpl(req);
+    },
+    fetchMany(reqs: { url: string }[]) {
+      for (const r of reqs) fetchCalls.push(r.url);
+      if (mockFetchManyImpl) return mockFetchManyImpl(reqs);
+      return reqs.map(() => ({ status: 500, body: "" }));
+    },
+  },
+  kv: {
+    get(key: string) {
+      return kvStore.get(key) ?? null;
+    },
+    put(key: string, val: string) {
+      kvStore.set(key, val);
+    },
+    delete(key: string) {
+      kvStore.delete(key);
+    },
+  },
+  secret: {
+    get(name: string) {
+      const val = secrets.get(name);
+      if (val === undefined) throw new Error("unavailable");
+      return val;
+    },
+  },
+  settings: {
+    get() {
+      return {};
+    },
+  },
+  log() {},
+};
+
+const mod = await import("../src/plugin.ts");
+const {
+  handle,
+  parseRawListValue,
+  sanitizeUrlForError,
+  sanitizeErrorText,
+  findExtInfTitleComma,
+  tzOffsetHoursFromLabel,
+  parseTitleTimestampMs,
+  compileGroupMatcher,
+  scoreStreamResolution,
+  formatQualityBadge,
+  isValidHttpUrl,
+  loadEspnGames,
+  loadSchedules,
+  resolveSourceConfig,
+  passesFilterMode,
+  buildFallbackProgrammes,
+  feedEventDurationMs,
+  normalizeEventDedupeKey,
+  classifySport,
+  hasExplicitCalendarDate,
+} = mod;
+
+function resetMocks() {
+  kvStore.clear();
+  secrets.clear();
+  fetchCalls = [];
+  mockFetchImpl = () => ({ status: 500, body: "" });
+  mockFetchManyImpl = null;
+}
+
+test("parseRawListValue preserves case and commas inside array entries", () => {
+  assert.deepEqual(
+    parseRawListValue(["https://example.com|MyUser|Pass,With,Commas", "Sports => My Sports"]),
+    ["https://example.com|MyUser|Pass,With,Commas", "Sports => My Sports"],
+  );
+  assert.deepEqual(
+    parseRawListValue("https://a.example/list.m3u?Token=AbC,123\nhttps://b.example/list.m3u"),
+    ["https://a.example/list.m3u?Token=AbC,123", "https://b.example/list.m3u"],
+  );
+});
+
+test("sanitizeUrlForError and sanitizeErrorText redact all credential formats", () => {
+  assert.equal(
+    sanitizeUrlForError("https://alice:S3cr3t@iptv.example.com:8080/get.php?username=alice&password=pw&token=abc&api_key=xyz"),
+    "https://***:***@iptv.example.com:8080/get.php?username=***&password=***&token=***&api_key=***",
+  );
+  assert.equal(
+    sanitizeUrlForError("https://iptv.example.com/movie/alice/myPass/123.mkv"),
+    "https://iptv.example.com/movie/alice/***/123.mkv",
+  );
+  assert.equal(
+    sanitizeErrorText("fail: https://iptv.example.com|MyUser|MyPass|ts"),
+    "fail: https://iptv.example.com|***|***|ts",
+  );
+});
+
+test("findExtInfTitleComma preserves commas inside M3U titles", () => {
+  const line = '#EXTINF:-1 tvg-id="ufc" group-title="PPV, Live",UFC 310: Las Vegas, NV';
+  const idx = findExtInfTitleComma(line);
+  assert.equal(line.slice(idx + 1), "UFC 310: Las Vegas, NV");
+});
+
+test("tzOffsetHoursFromLabel uses accurate DST rules across years", () => {
+  // 2026: US DST starts Sun Mar 8 (2nd Sunday), ends Sun Nov 1 (1st Sunday)
+  assert.equal(tzOffsetHoursFromLabel("ET", 2026, 2, 7), 5);
+  assert.equal(tzOffsetHoursFromLabel("ET", 2026, 2, 8), 4);
+  assert.equal(tzOffsetHoursFromLabel("ET", 2026, 10, 1), 5);
+  // 2026: UK DST starts Sun Mar 29 (last Sunday), ends Sun Oct 25 (last Sunday)
+  assert.equal(tzOffsetHoursFromLabel("UK", 2026, 2, 28), 0);
+  assert.equal(tzOffsetHoursFromLabel("UK", 2026, 2, 29), -1);
+  assert.equal(tzOffsetHoursFromLabel("UK", 2026, 9, 24), -1);
+  assert.equal(tzOffsetHoursFromLabel("UK", 2026, 9, 25), 0);
+  // 2026: AU DST ends Sun Apr 5 (1st Sunday), starts Sun Oct 4 (1st Sunday)
+  assert.equal(tzOffsetHoursFromLabel("SYDNEY", 2026, 3, 4), -11);
+  assert.equal(tzOffsetHoursFromLabel("SYDNEY", 2026, 3, 5), -10);
+  assert.equal(tzOffsetHoursFromLabel("SYDNEY", 2026, 9, 4), -11);
+});
+
+test("parseTitleTimestampMs respects explicit Z and applies local TZ to naive ISO", () => {
+  const nowMs = Date.UTC(2026, 6, 1, 12, 0, 0);
+  const utc = parseTitleTimestampMs("Game 2026-07-01T20:00Z", nowMs, "US Sports");
+  const naiveEt = parseTitleTimestampMs("Game 2026-07-01 20:00", nowMs, "US Sports");
+  assert.equal(utc, Date.UTC(2026, 6, 1, 20, 0, 0));
+  // July ET = EDT (UTC-4), so 20:00 EDT = 00:00 UTC next day
+  assert.equal(naiveEt, Date.UTC(2026, 6, 2, 0, 0, 0));
+});
+
+test("compileGroupMatcher matches wildcards without ReDoS on repeated stars", () => {
+  const matcher = compileGroupMatcher(["*****us*****ppv*****"]);
+  const start = Date.now();
+  assert.equal(matcher("US | Live PPV Events"), true);
+  assert.equal(matcher("UK News " + "a".repeat(5000)), false);
+  assert.ok(Date.now() - start < 100);
+});
+
+test("scoreStreamResolution and formatQualityBadge detect 4K/60fps/HEVC/HDR", () => {
+  assert.ok(scoreStreamResolution("Lakers vs Celtics 4K 60fps HEVC HDR") > scoreStreamResolution("Lakers vs Celtics 1080p"));
+  assert.equal(formatQualityBadge("Game 2160p 60fps HEVC HDR10"), "4K 60fps HEVC HDR");
+});
+
+test("resolveSourceConfig loads sealed backup Xtream secret and legacy list preserving case", () => {
+  resetMocks();
+  secrets.set("xtreamPassword", "PrimPass");
+  secrets.set("backupXtreamPassword", "BkpPass,Case");
+  const cfg = resolveSourceConfig({
+    path: "/ether/health",
+    settings: {
+      xtreamServer: "https://primary.example.com",
+      xtreamUsername: "PrimUser",
+      xtreamPriority: 1,
+      backupXtreamServer: "https://backup.example.com",
+      backupXtreamUsername: "BkpUser",
+      backupXtreamOutput: "ts",
+      backupXtreamPriority: 3,
+      backupXtreamServers: ["https://legacy.example.com|LegUser|LegPass|ts"],
+      categoryMappings: ["US PPV => My Custom PPV"],
+    },
+  });
+  assert.equal(cfg.xtreamSources.length, 3);
+  assert.equal(cfg.xtreamSources[1].label, "Backup Xtream");
+  assert.equal(cfg.xtreamSources[1].password, "BkpPass,Case");
+  assert.equal(cfg.xtreamSources[2].username, "LegUser");
+  assert.equal(cfg.xtreamSources[2].password, "LegPass");
+  assert.equal(cfg.categoryRules[0].targetCategory, "My Custom PPV");
+});
+
+test("loadEspnGames preserves stale cache when all ESPN fetches fail", () => {
+  resetMocks();
+  const nowMs = Date.now();
+  const staleGame = [
+    {
+      id: "123",
+      leagueId: "nfl",
+      leagueLabel: "NFL",
+      sport: "nfl",
+      name: "Bills vs. Chiefs",
+      startMs: nowMs,
+      venue: "",
+      broadcasts: ["CBS"],
+      home: null,
+      away: null,
+      tokens: [],
+      logo: "",
+      isLive: true,
+      state: "in",
+    },
+  ];
+  // Backdate beyond ESPN_TTL_MS (2 min) so it attempts a fresh fetch.
+  kvStore.set("espn_v4", JSON.stringify({ storedAt: nowMs - 300_000, value: staleGame }));
+  mockFetchManyImpl = (reqs) => reqs.map(() => ({ error: { message: "timeout" } }));
+  const got = loadEspnGames(nowMs, false);
+  assert.equal(got.length, 1);
+  assert.equal(got[0].id, "123");
+  // Ensure stale cache was NOT overwritten with empty array.
+  const stored = JSON.parse(kvStore.get("espn_v4")!);
+  assert.equal(stored.value.length, 1);
+});
+
+test("publishLiveEvents defaults to true and can be disabled to suppress fetches", () => {
+  resetMocks();
+  const disabled = handle({
+    path: "/ether/v1/live/events/events",
+    settings: { m3uUrl: "https://example.com/list.m3u", selectedGroups: ["Sports"], publishLiveEvents: false },
+  });
+  assert.equal(disabled.status, 200);
+  assert.deepEqual(disabled.body, { events: [], nextPollSec: 60 });
+  assert.equal(fetchCalls.length, 0);
+
+  mockFetchImpl = (req) => {
+    if (req.url.includes("tickarr")) {
+      return {
+        status: 200,
+        body: JSON.stringify({
+          events: [
+            {
+              id: "nba-live-1",
+              sport_slug: "basketball",
+              league_slug: "nba",
+              league_name: "NBA",
+              home_team_name: "Boston Celtics",
+              away_team_name: "Los Angeles Lakers",
+              start_time_utc: new Date(Date.now() - 1800_000).toISOString(),
+              status: "in_progress",
+              broadcast: "ESPN",
+            },
+          ],
+        }),
+      };
+    }
+    return { status: 404, body: "" };
+  };
+  mockFetchManyImpl = (reqs) => reqs.map(() => ({ status: 200, body: JSON.stringify({ events: [] }) }));
+
+  const enabled = handle({
+    path: "/ether/v1/live/events/events",
+    settings: { m3uUrl: "https://example.com/list.m3u", selectedGroups: ["Sports"] },
+  });
+  assert.equal(enabled.status, 200);
+  assert.equal((enabled.body as any).events.length, 1);
+  assert.equal((enabled.body as any).nextPollSec, 60);
+});
+
+test("overview route returns warming notice immediately on cold cache with zero HTTP calls", () => {
+  resetMocks();
+  const res = handle({
+    path: "/ether/view/overview",
+    settings: { m3uUrl: "https://example.com/list.m3u", selectedGroups: ["Sports"] },
+  });
+  assert.equal(res.status, 200);
+  assert.equal(fetchCalls.length, 0);
+  const bodyStr = JSON.stringify(res.body);
+  assert.ok(bodyStr.includes("$t:overview_warming"));
+  assert.ok(bodyStr.includes("$t:overview_source_health"));
+});
+
+test("merge_all channel ID stays stable when a higher-resolution stream is added", () => {
+  resetMocks();
+  const now = new Date();
+  const iso = now.toISOString().slice(0, 16) + "Z";
+  const m3u1 = [
+    "#EXTM3U",
+    `#EXTINF:-1 group-title="Sports",Lakers vs Celtics ${iso} 720p`,
+    "https://a.example.com/720p.m3u8",
+  ].join("\n");
+  const m3u2 = [
+    "#EXTM3U",
+    `#EXTINF:-1 group-title="Sports",Lakers vs Celtics ${iso} 4K 60fps`,
+    "https://a.example.com/4k.m3u8",
+    `#EXTINF:-1 group-title="Sports",Lakers vs Celtics ${iso} 720p`,
+    "https://a.example.com/720p.m3u8",
+  ].join("\n");
+  mockFetchImpl = (req) => ({ status: 200, body: req.url.includes("list1") ? m3u1 : m3u2 });
+  mockFetchManyImpl = (reqs) => reqs.map(() => ({ status: 404, body: "" }));
+
+  const r1 = handle({
+    path: "/ether/channels.json",
+    settings: {
+      m3uUrl: "https://example.com/list1.m3u",
+      selectedGroups: ["Sports"],
+      tickarrMode: "off",
+      eventDedupeMode: "merge_all",
+    },
+  });
+  const r2 = handle({
+    path: "/ether/channels.json",
+    settings: {
+      m3uUrl: "https://example.com/list2.m3u",
+      selectedGroups: ["Sports"],
+      tickarrMode: "off",
+      eventDedupeMode: "merge_all",
+    },
+  });
+  assert.equal(r1.status, 200);
+  assert.equal(r2.status, 200);
+  const c1 = (r1.body as any).channels;
+  const c2 = (r2.body as any).channels;
+  assert.equal(c1.length, 1);
+  assert.equal(c2.length, 1);
+  assert.equal(c1[0].id, c2[0].id);
+  assert.equal(c2[0].streams[0].url, "https://a.example.com/4k.m3u8");
+});
+
+test("configure route validates xtreamPriority, backupXtreamPriority, backupXtreamServer, URL whitespace, and publishLiveEvents", () => {
+  const res = handle({
+    path: "/ether/configure",
+    body: {
+      settings: {
+        m3uUrl: "https://bad url.example.com/a.m3u",
+        xtreamPriority: 0,
+        backupXtreamServer: "https://",
+        backupXtreamPriority: -1,
+        publishLiveEvents: "yes",
+      },
+    },
+  });
+  assert.equal(res.status, 200);
+  const errors = (res.body as any).errors;
+  assert.ok(errors.m3uUrl);
+  assert.ok(errors.xtreamPriority);
+  assert.ok(errors.backupXtreamServer);
+  assert.ok(errors.backupXtreamPriority);
+  assert.ok(errors.publishLiveEvents);
+  assert.equal(isValidHttpUrl("https://example.com:8080/list.m3u"), true);
+  assert.equal(isValidHttpUrl("https://bad host/a"), false);
+});
+
+test("non-team Tickarr events with title only are retained for matching", () => {
+  resetMocks();
+  const startIso = new Date(Date.now() + 3600_000).toISOString();
+  const tickarrBody = JSON.stringify({
+    events: [
+      {
+        id: "box-1",
+        sport_slug: "boxing",
+        league_slug: "boxing",
+        league_name: "Boxing",
+        title: "Canelo vs Crawford Championship",
+        start_time_utc: startIso,
+        status: "scheduled",
+        broadcast: "DAZN",
+      },
+    ],
+  });
+  const m3u = [
+    "#EXTM3U",
+    '#EXTINF:-1 group-title="PPV",Boxing: Canelo vs Crawford Live',
+    "https://a.example.com/canelo.m3u8",
+  ].join("\n");
+  mockFetchImpl = (req) => ({
+    status: 200,
+    body: req.url.includes("tickarr") ? tickarrBody : m3u,
+  });
+  mockFetchManyImpl = (reqs) => reqs.map(() => ({ status: 404, body: "" }));
+
+  loadSchedules(Date.now(), true, true);
+  const res = handle({
+    path: "/ether/channels.json",
+    settings: {
+      m3uUrl: "https://example.com/boxing.m3u",
+      selectedGroups: ["PPV"],
+      tickarrMode: "on",
+      filterMode: "espn_only",
+    },
+  });
+  assert.equal(res.status, 200);
+  const channels = (res.body as any).channels;
+  assert.equal(channels.length, 1);
+  assert.ok(channels[0].name.includes("Canelo"));
+});
+
+test("loadSchedules is Tickarr-first: only fetches 7 token-only ESPN leagues when Tickarr succeeds", () => {
+  resetMocks();
+  const nowMs = Date.now();
+  mockFetchImpl = (req) => {
+    if (req.url.includes("tickarr")) {
+      return {
+        status: 200,
+        body: JSON.stringify({
+          events: [
+            {
+              id: "nba-1",
+              sport_slug: "basketball",
+              league_slug: "nba",
+              league_name: "NBA",
+              home_team_name: "Boston Celtics",
+              away_team_name: "Los Angeles Lakers",
+              start_time_utc: new Date(nowMs + 3600_000).toISOString(),
+              status: "scheduled",
+              broadcast: "ESPN",
+            },
+          ],
+        }),
+      };
+    }
+    return { status: 404, body: "" };
+  };
+  mockFetchManyImpl = (reqs) => reqs.map(() => ({ status: 200, body: JSON.stringify({ events: [] }) }));
+
+  const res = loadSchedules(nowMs, true, true);
+  assert.equal(res.tickarrGames.length, 1);
+  const espnCalls = fetchCalls.filter((u) => u.includes("site.api.espn.com"));
+  assert.equal(espnCalls.length, 7);
+  assert.equal(espnCalls.some((u) => u.includes("/nfl/") || u.includes("/nba/") || u.includes("/nhl/")), false);
+});
+
+test("loadSchedules falls back to all 25 ESPN scoreboards when Tickarr fails", () => {
+  resetMocks();
+  const nowMs = Date.now();
+  mockFetchImpl = () => ({ status: 500, body: "" });
+  mockFetchManyImpl = (reqs) => reqs.map(() => ({ status: 200, body: JSON.stringify({ events: [] }) }));
+
+  loadSchedules(nowMs, true, true);
+  const espnCalls = fetchCalls.filter((u) => u.includes("site.api.espn.com"));
+  assert.equal(espnCalls.length, 25);
+});
+
+function fnv1aHexTest(input: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < input.length; i++) {
+    h ^= input.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return (h >>> 0).toString(16).padStart(8, "0");
+}
+
+test("classifySport, feedEventDurationMs, and passesFilterMode align durations", () => {
+  const startMs = Date.parse("2026-12-20T02:00:00Z");
+  const cageFuryFeed: any = {
+    rawTitle: "LIVE EVENT 10 - 9pm Cage Fury FC 163",
+    cleanTitle: "LIVE EVENT 10 - 9pm Cage Fury FC 163",
+    groupTitle: "Live Pay-Per View",
+    sport: classifySport("LIVE EVENT 10 - 9pm Cage Fury FC 163", "Live Pay-Per View"),
+    parsedStartMs: startMs,
+    url: "https://a.example.com/cffc.m3u8",
+  };
+  assert.equal(cageFuryFeed.sport, "ufc");
+  assert.equal(feedEventDurationMs(cageFuryFeed.sport, cageFuryFeed.cleanTitle), 3.0 * 3600_000);
+  assert.equal(passesFilterMode(cageFuryFeed, null, "active_events", startMs + 2.9 * 3600_000, 1, 0), true);
+  assert.equal(passesFilterMode(cageFuryFeed, null, "active_events", startMs + 3.1 * 3600_000, 1, 0), false);
+
+  const prelimFeed: any = {
+    rawTitle: "UFC 334 Prelims",
+    cleanTitle: "UFC 334 Prelims",
+    groupTitle: "PPV",
+    sport: classifySport("UFC 334 Prelims", "PPV"),
+    parsedStartMs: startMs,
+    url: "https://a.example.com/prelims.m3u8",
+  };
+  assert.equal(feedEventDurationMs(prelimFeed.sport, prelimFeed.cleanTitle), 1.25 * 3600_000);
+  assert.equal(passesFilterMode(prelimFeed, null, "active_events", startMs + 1.1 * 3600_000, 1, 0), true);
+  assert.equal(passesFilterMode(prelimFeed, null, "active_events", startMs + 1.5 * 3600_000, 1, 0), false);
+});
+
+test("buildFallbackProgrammes omits pregame and postgame when leadHours=0 and afterHours=0", () => {
+  const startMs = Date.parse("2026-12-20T02:00:00Z");
+  const progs = buildFallbackProgrammes("ch-1", "Cage Fury FC 163", "ufc", "PPV", startMs, startMs + 1000, 0, 0);
+  assert.equal(progs.length, 1);
+  assert.equal(progs[0].title, "Cage Fury FC 163");
+  assert.equal(progs[0].start, new Date(startMs).toISOString());
+  assert.equal(progs[0].stop, new Date(startMs + 3.0 * 3600_000).toISOString());
+});
+
+test("parseTitleTimestampMs respects explicit PT and UK defaults for solo AM/PM times", () => {
+  // 2026-12-20T03:00:00Z is Dec 19 10:00 PM EST / 7:00 PM PST / Dec 20 03:00 AM GMT.
+  const nowMs = Date.parse("2026-12-20T03:00:00Z");
+  const ptMs = parseTitleTimestampMs("LIVE EVENT 10 - 7pm PT Fight Night", nowMs, "PPV");
+  assert.equal(ptMs, Date.parse("2026-12-20T03:00:00Z"));
+  const ukMs = parseTitleTimestampMs("LIVE EVENT 10 - 8pm Boxing Card", nowMs, "UK | Dazn Events");
+  assert.equal(ukMs, Date.parse("2026-12-19T20:00:00Z"));
+  assert.equal(hasExplicitCalendarDate("LIVE EVENT 10 - 9pm Cage Fury FC 163"), false);
+  assert.equal(hasExplicitCalendarDate("DAZN US 30: Canelo vs Crawford @ 19 Dec 08:00 PM"), true);
+});
+
+test("normalizeEventDedupeKey strips leading solo times so mirrors merge", () => {
+  const k1 = normalizeEventDedupeKey({ rawTitle: "LIVE EVENT 10 - 9pm Cage Fury FC 163", cleanTitle: "LIVE EVENT 10 - 9pm Cage Fury FC 163" } as any);
+  const k2 = normalizeEventDedupeKey({ rawTitle: "PPV 4: Cage Fury FC 163", cleanTitle: "PPV 4: Cage Fury FC 163" } as any);
+  assert.equal(k1, k2);
+});
+
+test("seen_unmatched_v1 suppresses stale undated and dateless solo-time slots past 24h without resurrecting", () => {
+  resetMocks();
+  const nowMs = Date.now();
+  const undatedTitle = "PPV 1: Mystery Fight Card";
+  const undatedUrl = "https://a.example.com/undated.m3u8";
+  const soloTitle = "LIVE EVENT 10 - 9pm Cage Fury FC 163";
+  const soloUrl = "https://a.example.com/solo.m3u8";
+  const freshTitle = "PPV 2: Brand New Fight Card";
+  const freshUrl = "https://a.example.com/fresh.m3u8";
+
+  const undatedKey = fnv1aHexTest(`${undatedUrl}|${undatedTitle}`);
+  const soloKey = fnv1aHexTest(`${soloUrl}|${soloTitle}`);
+  const origUndatedFirst = nowMs - 30 * 3600_000;
+  const origSoloFirst = nowMs - 16 * 3600_000;
+
+  kvStore.set(
+    "seen_unmatched_v1",
+    JSON.stringify({
+      storedAt: nowMs - 3600_000,
+      value: {
+        [undatedKey]: { firstSeen: origUndatedFirst, lastSeen: nowMs - 3600_000 },
+        [soloKey]: { firstSeen: origSoloFirst, lastSeen: nowMs - 3600_000 },
+      },
+    }),
+  );
+
+  const m3u = [
+    "#EXTM3U",
+    `#EXTINF:-1 group-title="PPV",${undatedTitle}`,
+    undatedUrl,
+    `#EXTINF:-1 group-title="PPV",${soloTitle}`,
+    soloUrl,
+    `#EXTINF:-1 group-title="PPV",${freshTitle}`,
+    freshUrl,
+  ].join("\n");
+
+  mockFetchImpl = (req) => ({
+    status: 200,
+    body: req.url.includes("tickarr") ? JSON.stringify({ events: [] }) : m3u,
+  });
+  mockFetchManyImpl = (reqs) => reqs.map(() => ({ status: 200, body: JSON.stringify({ events: [] }) }));
+
+  const res = handle({
+    path: "/ether/channels.json",
+    settings: {
+      m3uUrl: "https://example.com/stale.m3u",
+      selectedGroups: ["PPV"],
+      tickarrMode: "on",
+      filterMode: "active_events",
+      eventLeadHours: 12,
+      eventAfterHours: 12,
+    },
+  });
+  assert.equal(res.status, 200);
+  const channels = (res.body as any).channels;
+  assert.equal(channels.length, 1);
+  assert.equal(channels[0].name, freshTitle);
+
+  const saved = JSON.parse(kvStore.get("seen_unmatched_v1") || "{}").value;
+  assert.equal(saved[undatedKey].firstSeen, origUndatedFirst);
+  assert.ok(saved[undatedKey].lastSeen >= nowMs);
+  assert.equal(saved[soloKey].firstSeen, origSoloFirst);
+  assert.ok(saved[soloKey].lastSeen >= nowMs);
+});
+
+test("NON_LIVE_CUES filters out multiview and tailgate pre-show placeholders", () => {
+  resetMocks();
+  const m3u = [
+    "#EXTM3U",
+    '#EXTINF:-1 group-title="PPV",UFC 334: Multiview',
+    "https://a.example.com/mv.m3u8",
+    '#EXTINF:-1 group-title="PPV",LIVE EVENT 28 - 7PM AEW Saturday Tailgate Brawl',
+    "https://a.example.com/tg.m3u8",
+    '#EXTINF:-1 group-title="PPV",LIVE EVENT 29 - Canelo vs Crawford',
+    "https://a.example.com/live.m3u8",
+  ].join("\n");
+
+  mockFetchImpl = (req) => ({
+    status: 200,
+    body: req.url.includes("tickarr") ? JSON.stringify({ events: [] }) : m3u,
+  });
+  mockFetchManyImpl = (reqs) => reqs.map(() => ({ status: 200, body: JSON.stringify({ events: [] }) }));
+
+  const res = handle({
+    path: "/ether/channels.json",
+    settings: {
+      m3uUrl: "https://example.com/cues.m3u",
+      selectedGroups: ["PPV"],
+      tickarrMode: "on",
+      filterMode: "active_events",
+    },
+  });
+  assert.equal(res.status, 200);
+  const channels = (res.body as any).channels;
+  assert.equal(channels.length, 1);
+  assert.ok(channels[0].name.includes("Canelo vs. Crawford"));
+});
