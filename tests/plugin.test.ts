@@ -584,29 +584,46 @@ test("NON_LIVE_CUES filters out multiview and tailgate pre-show placeholders", (
   assert.ok(channels[0].name.includes("Canelo vs. Crawford"));
 });
 
-test("live matched events slide programme stop forward past baseline duration", () => {
+test("live matched events slide programme stop forward and finished events snap back", () => {
   resetMocks();
   const nowMs = Date.now();
   const started3hAgoIso = new Date(nowMs - 3 * 3600 * 1000).toISOString();
   const m3u = [
     "#EXTM3U",
-    '#EXTINF:-1 group-title="Soccer",Belgian Pro League: Anderlecht vs. Standard Liege',
-    "https://a.example.com/anderlecht.m3u8",
+    '#EXTINF:-1 group-title="Soccer",Premier League: Arsenal vs. Chelsea',
+    "https://a.example.com/arsenal.m3u8",
+    '#EXTINF:-1 group-title="Soccer",Premier League: Liverpool vs. Everton',
+    "https://a.example.com/liverpool.m3u8",
   ].join("\n");
 
   const scoreboardBody = JSON.stringify({
-    leagues: [{ name: "Belgian Pro League", abbreviation: "BEL" }],
+    leagues: [{ name: "Premier League", abbreviation: "EPL" }],
     events: [
       {
         id: "9990001",
-        name: "Anderlecht vs Standard Liege",
+        name: "Arsenal vs Chelsea",
         date: started3hAgoIso,
         status: { type: { state: "in", shortDetail: "88'" } },
         competitions: [
           {
             competitors: [
-              { homeAway: "home", team: { displayName: "Anderlecht", shortDisplayName: "Anderlecht", abbreviation: "AND" } },
-              { homeAway: "away", team: { displayName: "Standard Liege", shortDisplayName: "Standard", abbreviation: "STD" } },
+              { homeAway: "home", team: { displayName: "Arsenal", shortDisplayName: "Arsenal", abbreviation: "ARS" } },
+              { homeAway: "away", team: { displayName: "Chelsea", shortDisplayName: "Chelsea", abbreviation: "CHE" } },
+            ],
+            broadcasts: [],
+          },
+        ],
+      },
+      {
+        id: "9990002",
+        name: "Liverpool vs Everton",
+        date: started3hAgoIso,
+        status: { type: { state: "post", shortDetail: "FT" } },
+        competitions: [
+          {
+            competitors: [
+              { homeAway: "home", team: { displayName: "Liverpool", shortDisplayName: "Liverpool", abbreviation: "LIV" } },
+              { homeAway: "away", team: { displayName: "Everton", shortDisplayName: "Everton", abbreviation: "EVE" } },
             ],
             broadcasts: [],
           },
@@ -622,8 +639,11 @@ test("live matched events slide programme stop forward past baseline duration", 
   mockFetchManyImpl = (reqs) =>
     reqs.map((r) => ({
       status: 200,
-      body: r.url.includes("bel.1") ? scoreboardBody : JSON.stringify({ events: [] }),
+      body: r.url.includes("eng.1/scoreboard") ? scoreboardBody : JSON.stringify({ events: [] }),
     }));
+  // Bypass in-memory memEspn cache populated by earlier tests in this process.
+  const loaded = loadEspnGames(nowMs, true);
+  assert.equal(loaded.length, 2, "expected both mocked eng.1 scoreboard events to load");
 
   const chRes = handle({
     path: "/ether/channels.json",
@@ -633,15 +653,36 @@ test("live matched events slide programme stop forward past baseline duration", 
       tickarrMode: "off",
       filterMode: "active_events",
       eventLeadHours: 1,
-      eventAfterHours: 0,
+      eventAfterHours: 1,
     },
   });
   assert.equal(chRes.status, 200);
   const channels = (chRes.body as any).channels;
-  assert.equal(channels.length, 1);
-  const progs = channels[0].programmes;
-  const liveProg = progs.find((p: any) => !String(p.title).startsWith("Pregame:"));
-  assert.ok(liveProg, "expected live programme");
-  const stopMs = Date.parse(liveProg.stop);
-  assert.ok(stopMs >= nowMs + 115 * 60 * 1000, `expected sliding stop >= now+115m, got ${liveProg.stop}`);
+  assert.equal(channels.length, 2);
+
+  const ch1 = channels.find((c: any) => String(c.name).includes("Arsenal"));
+  assert.ok(ch1, "expected Arsenal vs Chelsea channel");
+  assert.equal(ch1.guideId, "espn.epl.9990001");
+  const liveProg1 = ch1.programmes.find(
+    (p: any) => !String(p.title).startsWith("Pregame:") && !String(p.title).startsWith("Postgame"),
+  );
+  assert.ok(liveProg1, "expected live programme for Arsenal vs Chelsea");
+  const stopMs1 = Date.parse(liveProg1.stop);
+  assert.ok(
+    stopMs1 >= nowMs + 115 * 60 * 1000 && stopMs1 <= nowMs + 130 * 60 * 1000,
+    `expected sliding stop within [now+115m, now+130m], got ${liveProg1.stop}`,
+  );
+
+  const ch2 = channels.find((c: any) => String(c.name).includes("Liverpool"));
+  assert.ok(ch2, "expected Liverpool vs Everton channel");
+  assert.equal(ch2.guideId, "espn.epl.9990002");
+  const liveProg2 = ch2.programmes.find(
+    (p: any) => !String(p.title).startsWith("Pregame:") && !String(p.title).startsWith("Postgame"),
+  );
+  assert.ok(liveProg2, "expected main programme for Liverpool vs Everton");
+  const stopMs2 = Date.parse(liveProg2.stop);
+  assert.ok(
+    stopMs2 <= nowMs + 60 * 1000,
+    `expected post-event stop snapped to <= now+60s, got ${liveProg2.stop}`,
+  );
 });
