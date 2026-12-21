@@ -1,5 +1,5 @@
 /**
- * Unified Sports & Live Events Live TV plugin (community.live-events v0.10.6).
+ * Unified Sports & Live Events Live TV plugin (community.live-events v0.10.7).
  *
  * Replaces individual per-sport M3U plugins with a single KV-cached source:
  * - Blocks empty numbered channel slots (FLSP 0908, Paramount 040, DAZN 086 CA, etc.),
@@ -976,14 +976,54 @@ function mapTickarrSport(sportSlug: string, leagueSlug: string): SportKey {
   return "other";
 }
 
+const TEAM_NICKNAME_ALIASES: Record<string, string[]> = {
+  timberwolves: ["wolves"],
+  mavericks: ["mavs"],
+  cavaliers: ["cavs"],
+  "76ers": ["sixers"],
+  "trail blazers": ["blazers"],
+  "blue jackets": ["jackets"],
+  "golden knights": ["knights"],
+  buccaneers: ["bucs"],
+  patriots: ["pats"],
+  jaguars: ["jags"],
+};
+
 function buildTeamKeys(...rawValues: string[]): string[] {
   const out: string[] = [];
   const seen = new Set<string>();
-  for (const v of rawValues) {
-    const lower = String(v || "").trim().toLowerCase();
-    if (lower.length >= 3 && !seen.has(lower)) {
-      seen.add(lower);
-      out.push(lower);
+  const pushKey = (key: string) => {
+    const clean = key.trim().toLowerCase();
+    if (clean.length >= 3 && !seen.has(clean)) {
+      seen.add(clean);
+      out.push(clean);
+    }
+  };
+  const add = (raw: string) => {
+    const lower = String(raw || "").trim().toLowerCase();
+    if (lower.length < 3) return;
+    pushKey(lower);
+    if (/\bst$/.test(lower)) {
+      pushKey(lower.replace(/\bst$/, "state"));
+    } else if (/\bstate$/.test(lower)) {
+      pushKey(lower.replace(/\bstate$/, "st"));
+    }
+    const directAliases = TEAM_NICKNAME_ALIASES[lower];
+    if (directAliases) {
+      for (const alias of directAliases) pushKey(alias);
+    }
+    for (const [canonical, aliases] of Object.entries(TEAM_NICKNAME_ALIASES)) {
+      if (lower.endsWith(" " + canonical)) {
+        for (const alias of aliases) pushKey(alias);
+      }
+    }
+  };
+  for (const v of rawValues) add(v);
+  if (rawValues.length >= 2) {
+    const full = String(rawValues[0] || "").trim().toLowerCase();
+    const short = String(rawValues[1] || "").trim().toLowerCase();
+    if (full && short && full !== short && full.endsWith(" " + short)) {
+      add(full.slice(0, -(short.length + 1)).trim());
     }
   }
   return out;
@@ -1046,7 +1086,7 @@ function loadTickarrGames(
   existingEspnIds: Set<string>,
   bypassCache: boolean,
 ): EspnGame[] {
-  const key = "tickarr_all_v3";
+  const key = "tickarr_all_v4";
   if (!bypassCache) {
     if (memTickarr && nowMs - memTickarr.storedAt < TICKARR_TTL_MS) {
       return memTickarr.value.filter((g) => !existingEspnIds.has(g.id));
@@ -2454,18 +2494,7 @@ function buildTeamInfo(comp: any): EspnTeamInfo | null {
   const abbreviation = String(t.abbreviation || "").trim();
   const logo = String(t.logo || "").trim();
 
-  const keys: string[] = [];
-  const seen = new Set<string>();
-  const candidates = !name || name.toLowerCase() === location.toLowerCase()
-    ? [displayName, shortDisplayName, name, location]
-    : [displayName, shortDisplayName, name];
-  for (const cand of candidates) {
-    const low = cand.toLowerCase();
-    if (low.length >= 3 && !seen.has(low)) {
-      seen.add(low);
-      keys.push(low);
-    }
-  }
+  const keys = buildTeamKeys(displayName, shortDisplayName, name, location);
   return { displayName, shortDisplayName, name, location, abbreviation, logo, keys };
 }
 
@@ -4594,6 +4623,23 @@ export function handle(req: Request) {
     const toTableRow = (c: EventChannel, isLiveRow: boolean) => {
       const topQuality = c.streams[0] ? formatQualityBadge(c.streams[0].rawTitle || c.streams[0].name) : "";
       const isDelayed = isLiveRow && c.liveMeta?.state === "delayed";
+      const streamRows = c.streams.slice(0, 16).map((s, idx) => {
+        const sQuality = formatQualityBadge(s.rawTitle || s.name);
+        const srcLabel =
+          s.sourceIndex !== undefined && cfg.sources[s.sourceIndex]?.label
+            ? cfg.sources[s.sourceIndex].label
+            : "Source";
+        return {
+          id: `${c.id}_s_${idx}`,
+          priority: idx === 0 ? "Primary" : `Backup #${idx + 1}`,
+          priorityVariant: idx === 0 ? "success" : "secondary",
+          source: srcLabel,
+          stream: s.rawTitle || s.name,
+          quality: sQuality || "HD",
+          qualityVariant: /4k|uhd/i.test(sQuality) ? "default" : sQuality ? "secondary" : "outline",
+          endpoint: sanitizeUrlForError(s.url),
+        };
+      });
       return {
         id: c.id,
         number: c.number,
@@ -4612,6 +4658,9 @@ export function handle(req: Request) {
         qualityVariant: /4k|uhd/i.test(topQuality) ? "default" : topQuality ? "secondary" : "outline",
         streamsLabel: `${c.streams.length} ${c.streams.length === 1 ? "stream" : "streams"}`,
         streamsVariant: c.streams.length > 1 ? "success" : "secondary",
+        channelLabel: `#${c.number} · ${c.group}`,
+        guideLabel: c.guideId,
+        streamRows,
       };
     };
 
@@ -4635,10 +4684,13 @@ export function handle(req: Request) {
       step: st.line,
     }));
 
-    const eventTableColumns = (statusHeader: string) => [
-      {
-        header: "$t:col_channel",
-        cell: {
+    const eventRepeatBlock = (rowsField: string, emptyTextKey: string) => ({
+      kind: "repeat",
+      items: { $: rowsField },
+      itemKey: { $: "id" },
+      empty: { text: emptyTextKey },
+      blocks: [
+        {
           kind: "widget",
           widget: "ether.channelRow",
           props: {
@@ -4650,34 +4702,63 @@ export function handle(req: Request) {
             level: { $: "level" },
           },
         },
-      },
-      {
-        header: statusHeader,
-        cell: { kind: "badge", field: { $: "statusLabel" }, variant: { $: "statusVariant" } },
-      },
-      {
-        header: "$t:col_quality",
-        cell: { kind: "badge", field: { $: "quality" }, variant: { $: "qualityVariant" } },
-      },
-      {
-        header: "$t:col_streams",
-        align: "right",
-        cell: { kind: "badge", field: { $: "streamsLabel" }, variant: { $: "streamsVariant" } },
-      },
-    ];
+        {
+          kind: "grid",
+          blocks: [
+            {
+              kind: "widget",
+              widget: "ether.badge",
+              props: { label: { $: "statusLabel" }, variant: { $: "statusVariant" } },
+            },
+            {
+              kind: "widget",
+              widget: "ether.badge",
+              props: { label: { $: "quality" }, variant: { $: "qualityVariant" } },
+            },
+            {
+              kind: "frame",
+              frame: "ether.drawer",
+              props: { title: { $: "name" }, openLabel: { $: "streamsLabel" } },
+              blocks: [
+                {
+                  kind: "summary-line",
+                  label: "$t:drawer_channel",
+                  value: { kind: "text", field: { $: "channelLabel" } },
+                },
+                {
+                  kind: "summary-line",
+                  label: "$t:drawer_guide",
+                  value: { kind: "text", field: { $: "guideLabel" } },
+                },
+                {
+                  kind: "table",
+                  variant: "app",
+                  rows: { $: "streamRows" },
+                  rowKey: { $: "id" },
+                  columns: [
+                    {
+                      header: "$t:col_priority",
+                      cell: { kind: "badge", field: { $: "priority" }, variant: { $: "priorityVariant" } },
+                    },
+                    { header: "$t:col_source", cell: { kind: "text", field: { $: "source" } } },
+                    { header: "$t:col_stream", cell: { kind: "text", field: { $: "stream" } } },
+                    {
+                      header: "$t:col_quality",
+                      cell: { kind: "badge", field: { $: "quality" }, variant: { $: "qualityVariant" } },
+                    },
+                    { header: "$t:col_endpoint", cell: { kind: "text", field: { $: "endpoint" }, tone: "muted" } },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    });
 
     const tabBlocks =
       activeTab === "upcoming"
-        ? [
-            {
-              kind: "table",
-              variant: "app",
-              rows: { $: "upcomingRows" },
-              rowKey: { $: "id" },
-              empty: { title: "$t:upcoming_empty" },
-              columns: eventTableColumns("$t:col_starts"),
-            },
-          ]
+        ? [eventRepeatBlock("upcomingRows", "$t:upcoming_empty")]
         : activeTab === "sources"
           ? [
               {
@@ -4735,16 +4816,7 @@ export function handle(req: Request) {
                 ],
               },
             ]
-          : [
-              {
-                kind: "table",
-                variant: "app",
-                rows: { $: "liveRows" },
-                rowKey: { $: "id" },
-                empty: { title: "$t:live_now_empty" },
-                columns: eventTableColumns("$t:col_status"),
-              },
-            ];
+          : [eventRepeatBlock("liveRows", "$t:live_now_empty")];
 
     return {
       status: 200,

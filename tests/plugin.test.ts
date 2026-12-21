@@ -745,9 +745,26 @@ test("unmatched timestamped event pads trailing postgame programme even when eve
   );
 });
 
-test("overview route renders tabbed native dashboard across live, upcoming, and sources tabs", () => {
+test("overview route renders tabbed native dashboard with per-channel stream drawers and redacted endpoints", () => {
   resetMocks();
-  const baseSettings = { m3uUrl: "https://example.com/live.m3u", selectedGroups: ["Sports"] };
+  const nowMs = Date.now();
+  const m3u = [
+    "#EXTM3U",
+    '#EXTINF:-1 group-title="NBA",NBA: Boston Celtics vs. Detroit Pistons 1080p',
+    "https://provider.example.com/live/alice/secretpass/12345.m3u8",
+  ].join("\n");
+  mockFetchImpl = (req) => ({
+    status: 200,
+    body: req.url.includes("tickarr") ? JSON.stringify({ events: [] }) : m3u,
+  });
+  mockFetchManyImpl = (reqs) => reqs.map(() => ({ status: 200, body: JSON.stringify({ events: [] }) }));
+  const baseSettings = { m3uUrl: "https://example.com/live.m3u", selectedGroups: ["NBA"] };
+
+  // Warm the lineup cache via /ether/channels.json first.
+  const chRes = handle({ path: "/ether/channels.json", settings: baseSettings });
+  assert.equal(chRes.status, 200);
+  assert.equal((chRes.body as any).channels.length, 1);
+
   const liveRes = handle({ path: "/ether/view/overview", query: { tab: "live" }, settings: baseSettings });
   assert.equal(liveRes.status, 200);
   const liveBody = liveRes.body as any;
@@ -756,14 +773,25 @@ test("overview route renders tabbed native dashboard across live, upcoming, and 
   assert.equal(liveBody.spec.body.some((b: any) => b.kind === "widget" && b.widget === "ether.healthStrip"), true);
   const liveTabs = liveBody.spec.body.find((b: any) => b.kind === "frame" && b.frame === "ether.tabs");
   assert.ok(liveTabs, "expected ether.tabs frame");
-  assert.equal(liveTabs.blocks[0].kind, "table");
-  assert.equal(liveTabs.blocks[0].rows.$, "liveRows");
+  const repeat = liveTabs.blocks[0];
+  assert.equal(repeat.kind, "repeat");
+  assert.equal(repeat.items.$, "liveRows");
+  assert.equal(repeat.blocks[0].widget, "ether.channelRow");
+  const drawer = repeat.blocks[1].blocks.find((b: any) => b.kind === "frame" && b.frame === "ether.drawer");
+  assert.ok(drawer, "expected ether.drawer frame");
+  const streamTable = drawer.blocks.find((b: any) => b.kind === "table");
+  assert.equal(streamTable.rows.$, "streamRows");
+  const row = liveBody.data.liveRows[0];
+  assert.ok(row, "expected live row");
+  assert.equal(row.streamRows.length, 1);
+  assert.equal(row.streamRows[0].endpoint.includes("secretpass"), false);
+  assert.ok(row.streamRows[0].endpoint.includes("***"));
 
   const upRes = handle({ path: "/ether/view/overview", query: { tab: "upcoming" }, settings: baseSettings });
   assert.equal(upRes.status, 200);
   const upTabs = (upRes.body as any).spec.body.find((b: any) => b.kind === "frame" && b.frame === "ether.tabs");
-  assert.equal(upTabs.blocks[0].kind, "table");
-  assert.equal(upTabs.blocks[0].rows.$, "upcomingRows");
+  assert.equal(upTabs.blocks[0].kind, "repeat");
+  assert.equal(upTabs.blocks[0].items.$, "upcomingRows");
 
   const srcRes = handle({ path: "/ether/view/overview", query: { tab: "sources" }, settings: baseSettings });
   assert.equal(srcRes.status, 200);
@@ -772,4 +800,99 @@ test("overview route renders tabbed native dashboard across live, upcoming, and 
   assert.equal(srcTabs.blocks[0].title, "$t:overview_source_health");
   assert.equal(srcTabs.blocks[1].title, "$t:refresh_timings");
   assert.equal((srcRes.body as any).data.sourceRows.length, 1);
+});
+
+test("tickarr team keys match city-only, State/St, and shorthand nickname feeds", () => {
+  resetMocks();
+  const nowMs = Date.now();
+  const startIso = new Date(nowMs - 20 * 60 * 1000).toISOString();
+  const m3u = [
+    "#EXTM3U",
+    '#EXTINF:-1 group-title="Events",Detroit @ Boston',
+    "https://a.example.com/det-bos.m3u8",
+    '#EXTINF:-1 group-title="Events",San Diego vs. Arizona State',
+    "https://a.example.com/sd-asu.m3u8",
+    '#EXTINF:-1 group-title="Events",Basketball: Knicks vs. Wolves (Knicks vs. Wolves)',
+    "https://a.example.com/nyk-min.m3u8",
+  ].join("\n");
+
+  const tickarrBody = JSON.stringify({
+    events: [
+      {
+        id: "t-nba-1",
+        espn_event_id: "401990001",
+        sport_slug: "basketball",
+        league_slug: "nba",
+        league_name: "NBA",
+        away_team_name: "Detroit Pistons",
+        away_team_short_name: "Pistons",
+        away_team_abbr: "DET",
+        home_team_name: "Boston Celtics",
+        home_team_short_name: "Celtics",
+        home_team_abbr: "BOS",
+        start_time_utc: startIso,
+        status: "in_progress",
+        status_detail: "Q2 8:00",
+      },
+      {
+        id: "t-ncaab-1",
+        espn_event_id: "401990002",
+        sport_slug: "basketball",
+        league_slug: "ncaab",
+        league_name: "NCAAB",
+        away_team_name: "San Diego Toreros",
+        away_team_short_name: "San Diego",
+        away_team_abbr: "USD",
+        home_team_name: "Arizona State Sun Devils",
+        home_team_short_name: "Arizona St",
+        home_team_abbr: "ASU",
+        start_time_utc: startIso,
+        status: "in_progress",
+        status_detail: "1st 12:00",
+      },
+      {
+        id: "t-nba-2",
+        espn_event_id: "401990003",
+        sport_slug: "basketball",
+        league_slug: "nba",
+        league_name: "NBA",
+        away_team_name: "New York Knicks",
+        away_team_short_name: "Knicks",
+        away_team_abbr: "NYK",
+        home_team_name: "Minnesota Timberwolves",
+        home_team_short_name: "Timberwolves",
+        home_team_abbr: "MIN",
+        start_time_utc: startIso,
+        status: "in_progress",
+        status_detail: "Q1 5:00",
+      },
+    ],
+  });
+
+  mockFetchImpl = (req) => ({
+    status: 200,
+    body: req.url.includes("tickarr") ? tickarrBody : m3u,
+  });
+  mockFetchManyImpl = (reqs) => reqs.map(() => ({ status: 200, body: JSON.stringify({ events: [] }) }));
+
+  // Force fresh tickarr load bypassing in-memory cache from earlier tests.
+  loadSchedules(nowMs, true, true);
+
+  const chRes = handle({
+    path: "/ether/channels.json",
+    settings: {
+      m3uUrl: "https://example.com/events.m3u",
+      selectedGroups: ["Events"],
+      tickarrMode: "on",
+      filterMode: "active_events",
+      eventLeadHours: 1,
+      eventAfterHours: 1,
+    },
+  });
+  assert.equal(chRes.status, 200);
+  const channels = (chRes.body as any).channels;
+  assert.equal(channels.length, 3);
+  assert.ok(channels.some((c: any) => c.guideId === "espn.nba.401990001"), "expected Detroit @ Boston match");
+  assert.ok(channels.some((c: any) => c.guideId === "espn.ncaab.401990002"), "expected San Diego vs. Arizona State match");
+  assert.ok(channels.some((c: any) => c.guideId === "espn.nba.401990003"), "expected Knicks vs. Wolves match");
 });
