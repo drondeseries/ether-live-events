@@ -685,4 +685,60 @@ test("live matched events slide programme stop forward and finished events snap 
     stopMs2 <= nowMs + 60 * 1000,
     `expected post-event stop snapped to <= now+60s, got ${liveProg2.stop}`,
   );
+  const postProg2 = ch2.programmes.find((p: any) => String(p.title).startsWith("Postgame & Replay:"));
+  assert.ok(postProg2, "expected trailing Postgame & Replay programme for Liverpool vs Everton");
+  const postStopMs2 = Date.parse(postProg2.stop);
+  assert.ok(
+    postStopMs2 >= nowMs + 175 * 60 * 1000,
+    `expected trailing postgame stop >= now+175m, got ${postProg2.stop}`,
+  );
+});
+
+test("unmatched timestamped event pads trailing postgame programme even when eventAfterHours is 0", () => {
+  resetMocks();
+  const nowMs = Date.now();
+  // UFC prelims duration is 1.25h; starting 60m ago keeps it active with eventAfterHours=0
+  // while liveEnd is only 15m away, so trailing Postgame & Replay must pad to >= now+3h.
+  const started60mAgo = new Date(nowMs - 60 * 60 * 1000);
+  const dateLabel = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "UTC",
+    day: "2-digit",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  })
+    .format(started60mAgo)
+    .replace(",", "");
+  const m3u = [
+    "#EXTM3U",
+    `#EXTINF:-1 group-title="PPV",UFC Prelims: Test Fighter A vs. Test Fighter B @ ${dateLabel} UTC`,
+    "https://a.example.com/ufc-prelims.m3u8",
+  ].join("\n");
+
+  mockFetchImpl = () => ({ status: 200, body: m3u });
+  mockFetchManyImpl = (reqs) => reqs.map(() => ({ status: 200, body: JSON.stringify({ events: [] }) }));
+
+  const chRes = handle({
+    path: "/ether/channels.json",
+    settings: {
+      m3uUrl: "https://example.com/live.m3u",
+      selectedGroups: ["PPV"],
+      tickarrMode: "off",
+      filterMode: "active_events",
+      eventLeadHours: 1,
+      eventAfterHours: 0,
+    },
+  });
+  assert.equal(chRes.status, 200);
+  const channels = (chRes.body as any).channels;
+  assert.equal(channels.length, 1);
+  const ch = channels[0];
+  const postProg = ch.programmes.find((p: any) => String(p.title).startsWith("Postgame & Replay:"));
+  assert.ok(postProg, "expected trailing Postgame & Replay programme for unmatched event");
+  const postStopMs = Date.parse(postProg.stop);
+  assert.ok(
+    postStopMs >= nowMs + 175 * 60 * 1000,
+    `expected trailing postgame stop >= now+175m, got ${postProg.stop}`,
+  );
 });

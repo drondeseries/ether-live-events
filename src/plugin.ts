@@ -1,5 +1,5 @@
 /**
- * Unified Sports & Live Events Live TV plugin (community.live-events v0.10.1).
+ * Unified Sports & Live Events Live TV plugin (community.live-events v0.10.5).
  *
  * Replaces individual per-sport M3U plugins with a single KV-cached source:
  * - Blocks empty numbered channel slots (FLSP 0908, Paramount 040, DAZN 086 CA, etc.),
@@ -2831,6 +2831,9 @@ function formatGroup(sport: SportKey, groupMode: string): string {
   return `Live: ${SPORT_LABELS[sport]}`;
 }
 
+const MIN_TRAILING_GUIDE_COVERAGE_MS = 3 * 3600 * 1000;
+const REFRESH_GAP_TRIGGER_MS = 2 * 3600 * 1000;
+
 function buildMatchedProgrammes(
   guideId: string,
   title: string,
@@ -2848,7 +2851,13 @@ function buildMatchedProgrammes(
         ? Math.max(startMs + eventDurationMs(game.sport), nowMs + 2 * 3600 * 1000)
         : startMs + eventDurationMs(game.sport);
   const preStartMs = startMs - Math.max(0, leadHours) * 3600 * 1000;
-  const postEndMs = afterHours > 0 ? endMs + afterHours * 3600 * 1000 : endMs;
+  const minCoverStopMs = nowMs + MIN_TRAILING_GUIDE_COVERAGE_MS;
+  const postEndMs =
+    afterHours > 0
+      ? Math.max(endMs + afterHours * 3600 * 1000, minCoverStopMs)
+      : endMs <= nowMs + REFRESH_GAP_TRIGGER_MS
+        ? minCoverStopMs
+        : endMs;
 
   const teamAliases: string[] = [];
   if (game.away) {
@@ -2892,7 +2901,7 @@ function buildMatchedProgrammes(
     stop: new Date(endMs).toISOString(),
     description: desc,
   });
-  if (afterHours > 0) {
+  if (postEndMs > endMs) {
     progs.push({
       id: `${guideId}_${endMs}`,
       channelId: guideId,
@@ -2918,7 +2927,13 @@ function buildFallbackProgrammes(
   const baseStart = parsedStartMs ?? nowMs - 1 * 3600 * 1000;
   const liveEnd = parsedStartMs ? parsedStartMs + feedEventDurationMs(sport, title) : nowMs + 3 * 3600 * 1000;
   const preStart = baseStart - Math.max(0, leadHours) * 3600 * 1000;
-  const postEnd = afterHours > 0 ? liveEnd + afterHours * 3600 * 1000 : liveEnd;
+  const minCoverStopMs = nowMs + MIN_TRAILING_GUIDE_COVERAGE_MS;
+  const postEnd =
+    afterHours > 0
+      ? Math.max(liveEnd + afterHours * 3600 * 1000, minCoverStopMs)
+      : liveEnd <= nowMs + REFRESH_GAP_TRIGGER_MS
+        ? minCoverStopMs
+        : liveEnd;
 
   const sportName = SPORT_LABELS[sport];
   const descParts = [
@@ -2946,7 +2961,7 @@ function buildFallbackProgrammes(
     stop: new Date(liveEnd).toISOString(),
     description: desc,
   });
-  if (afterHours > 0) {
+  if (postEnd > liveEnd) {
     progs.push({
       id: `${guideId}_post`,
       channelId: guideId,
@@ -3641,7 +3656,7 @@ function getLineup(req: Request, bypassCache = false, opts?: { bypassEspn?: bool
     try {
       if (src.kind === "m3u") {
         mark(`M3U (${src.label})`);
-        const res = parseM3uFeeds(src.url, nowMs, selectedGroups, hideAdultGroups, undefined, marketScope);
+        const res = parseM3uFeeds(src.url, nowMs, selectedGroups, hideAdultGroups, 55000, marketScope);
         for (let i = 0; i < res.feeds.length; i++) {
           const f = res.feeds[i];
           f.sourcePriority = src.priority;
