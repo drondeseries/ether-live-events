@@ -1,5 +1,5 @@
 /**
- * Unified Sports & Live Events Live TV plugin (community.live-events v0.10.7).
+ * Unified Sports & Live Events Live TV plugin (community.live-events v0.10.8).
  *
  * Replaces individual per-sport M3U plugins with a single KV-cached source:
  * - Blocks empty numbered channel slots (FLSP 0908, Paramount 040, DAZN 086 CA, etc.),
@@ -3267,6 +3267,35 @@ function isValidHttpUrl(raw: string): boolean {
   return /^https?:\/\/[a-z0-9.-]+(?::\d{1,5})?(?:[/?#]|$)/i.test(trimmed);
 }
 
+function extractStreamHostname(raw: string): string | undefined {
+  const trimmed = String(raw || "").trim();
+  if (!trimmed || /[\s\u0000-\u001f\u007f]/.test(trimmed)) return undefined;
+  const schemeMatch = /^https?:\/\/([^/?#]+)/i.exec(trimmed);
+  if (!schemeMatch) return undefined;
+  let authority = schemeMatch[1];
+  const atIdx = authority.lastIndexOf("@");
+  if (atIdx >= 0) authority = authority.slice(atIdx + 1);
+  if (!authority) return undefined;
+  if (authority.startsWith("[")) {
+    const closeIdx = authority.indexOf("]");
+    if (closeIdx <= 1) return undefined;
+    const rest = authority.slice(closeIdx + 1);
+    if (rest && !/^:\d{1,5}$/.test(rest)) return undefined;
+    const ipv6 = authority.slice(1, closeIdx);
+    return /^[0-9a-f:.]+$/i.test(ipv6) ? ipv6.toLowerCase() : undefined;
+  }
+  const colonIdx = authority.indexOf(":");
+  let host = authority;
+  if (colonIdx >= 0) {
+    const port = authority.slice(colonIdx + 1);
+    if (!/^\d{1,5}$/.test(port)) return undefined;
+    host = authority.slice(0, colonIdx);
+  }
+  if (!host || host.startsWith(".") || host.endsWith(".") || host.includes("..")) return undefined;
+  if (!/^[a-z0-9.-]+$/i.test(host)) return undefined;
+  return host.toLowerCase();
+}
+
 function parsePriorityNum(v: unknown, fallback: number): number {
   if (typeof v === "number" && Number.isFinite(v)) return v;
   const n = parseFloat(String(v ?? "").trim());
@@ -4629,6 +4658,7 @@ export function handle(req: Request) {
           s.sourceIndex !== undefined && cfg.sources[s.sourceIndex]?.label
             ? cfg.sources[s.sourceIndex].label
             : "Source";
+        const host = extractStreamHostname(s.url);
         return {
           id: `${c.id}_s_${idx}`,
           priority: idx === 0 ? "Primary" : `Backup #${idx + 1}`,
@@ -4637,7 +4667,7 @@ export function handle(req: Request) {
           stream: s.rawTitle || s.name,
           quality: sQuality || "HD",
           qualityVariant: /4k|uhd/i.test(sQuality) ? "default" : sQuality ? "secondary" : "outline",
-          endpoint: sanitizeUrlForError(s.url),
+          ...(host ? { endpoint: host } : {}),
         };
       });
       return {
@@ -4915,6 +4945,7 @@ export {
   scoreStreamResolution,
   formatQualityBadge,
   isValidHttpUrl,
+  extractStreamHostname,
   loadEspnGames,
   loadSchedules,
   resolveSourceConfig,

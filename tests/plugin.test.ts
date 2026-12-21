@@ -58,6 +58,7 @@ const {
   scoreStreamResolution,
   formatQualityBadge,
   isValidHttpUrl,
+  extractStreamHostname,
   loadEspnGames,
   loadSchedules,
   resolveSourceConfig,
@@ -745,13 +746,14 @@ test("unmatched timestamped event pads trailing postgame programme even when eve
   );
 });
 
-test("overview route renders tabbed native dashboard with per-channel stream drawers and redacted endpoints", () => {
+test("overview route renders tabbed native dashboard with per-channel stream drawers and hostname-only endpoints", () => {
   resetMocks();
-  const nowMs = Date.now();
   const m3u = [
     "#EXTM3U",
     '#EXTINF:-1 group-title="NBA",NBA: Boston Celtics vs. Detroit Pistons 1080p',
-    "https://provider.example.com/live/alice/secretpass/12345.m3u8",
+    "https://user:secretpass@cdn.example.com:8443/sig/9f8e7d6c5b4a/live/12345.m3u8?custom_sig=topsecret987&expires=1999999999",
+    '#EXTINF:-1 group-title="NBA",NBA: Miami Heat vs. Chicago Bulls 1080p',
+    "not-a-valid-url/private-token/abc123",
   ].join("\n");
   mockFetchImpl = (req) => ({
     status: 200,
@@ -763,7 +765,7 @@ test("overview route renders tabbed native dashboard with per-channel stream dra
   // Warm the lineup cache via /ether/channels.json first.
   const chRes = handle({ path: "/ether/channels.json", settings: baseSettings });
   assert.equal(chRes.status, 200);
-  assert.equal((chRes.body as any).channels.length, 1);
+  assert.equal((chRes.body as any).channels.length, 2);
 
   const liveRes = handle({ path: "/ether/view/overview", query: { tab: "live" }, settings: baseSettings });
   assert.equal(liveRes.status, 200);
@@ -781,11 +783,21 @@ test("overview route renders tabbed native dashboard with per-channel stream dra
   assert.ok(drawer, "expected ether.drawer frame");
   const streamTable = drawer.blocks.find((b: any) => b.kind === "table");
   assert.equal(streamTable.rows.$, "streamRows");
-  const row = liveBody.data.liveRows[0];
-  assert.ok(row, "expected live row");
-  assert.equal(row.streamRows.length, 1);
-  assert.equal(row.streamRows[0].endpoint.includes("secretpass"), false);
-  assert.ok(row.streamRows[0].endpoint.includes("***"));
+
+  const celticsRow = liveBody.data.liveRows.find((r: any) => String(r.name).includes("Boston Celtics"));
+  assert.ok(celticsRow, "expected Boston Celtics live row");
+  assert.equal(celticsRow.streamRows.length, 1);
+  assert.equal(celticsRow.streamRows[0].endpoint, "cdn.example.com");
+
+  const heatRow = liveBody.data.liveRows.find((r: any) => String(r.name).includes("Miami Heat"));
+  assert.ok(heatRow, "expected Miami Heat live row");
+  assert.equal(heatRow.streamRows.length, 1);
+  assert.equal("endpoint" in heatRow.streamRows[0], false, "expected endpoint omitted for unparseable URL");
+
+  const serialized = JSON.stringify(liveRes.body);
+  for (const leak of ["secretpass", "9f8e7d6c5b4a", "topsecret987", "custom_sig", "1999999999", "12345.m3u8", "private-token", "abc123"]) {
+    assert.equal(serialized.includes(leak), false, `expected overview response not to leak "${leak}"`);
+  }
 
   const upRes = handle({ path: "/ether/view/overview", query: { tab: "upcoming" }, settings: baseSettings });
   assert.equal(upRes.status, 200);
@@ -800,6 +812,16 @@ test("overview route renders tabbed native dashboard with per-channel stream dra
   assert.equal(srcTabs.blocks[0].title, "$t:overview_source_health");
   assert.equal(srcTabs.blocks[1].title, "$t:refresh_timings");
   assert.equal((srcRes.body as any).data.sourceRows.length, 1);
+});
+
+test("extractStreamHostname returns only parsed hostname and undefined for invalid URLs", () => {
+  assert.equal(extractStreamHostname("https://user:pass@CDN.Example.COM:8443/signed/path?tok=xyz"), "cdn.example.com");
+  assert.equal(extractStreamHostname("http://198.51.100.10:8080/live/stream.ts"), "198.51.100.10");
+  assert.equal(extractStreamHostname("http://[2001:db8::1]:8080/live.m3u8"), "2001:db8::1");
+  assert.equal(extractStreamHostname("ftp://example.com/file.m3u8"), undefined);
+  assert.equal(extractStreamHostname("not-a-url/secret"), undefined);
+  assert.equal(extractStreamHostname("https://bad host/path"), undefined);
+  assert.equal(extractStreamHostname(""), undefined);
 });
 
 test("tickarr team keys match city-only, State/St, and shorthand nickname feeds", () => {

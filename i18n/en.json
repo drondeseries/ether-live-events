@@ -1,6 +1,6 @@
 {
   "col_channel": "Channel",
-  "col_endpoint": "Endpoint",
+  "col_endpoint": "Host",
   "col_pipeline_step": "Pipeline step",
   "col_priority": "Priority",
   "col_quality": "Quality",
