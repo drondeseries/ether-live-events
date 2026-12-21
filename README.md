@@ -9,7 +9,7 @@ A hosted TypeScript Live TV source plugin for Ether that turns M3U playlists and
 - **Event windowing & filtering:** keeps only live/PPV events within your before/after hour window while filtering empty slots, placeholders, rebroadcasts, and optional adult groups.
 - **Coexists cleanly with `org.ether.sports`:** `publishLiveEvents` defaults to `true` (powered by Tickarr-first caching on its own `events` feed) and can be toggled off if you only want Live TV channels.
 - **Stable channel IDs & EPG enrichment:** channel IDs stay tied to the canonical event (not `streams[0].url`), keeping favorites, locks, and guide data stable when stream quality/priority changes.
-- **Tickarr-first scheduling with ESPN fallback:** uses Tickarr's single schedule endpoint first (covering 70+ leagues and 3,900+ events), querying ESPN only for the 7 token-only leagues (`f1`, `nascar`, `indycar`, `atp`, `wta`, `pga`, `ufc`) when Tickarr succeeds. Automatically falls back to all 25 ESPN scoreboards if Tickarr is unavailable, with stale-cache fallback during transient outages.
+- **Tickarr-first scheduling with ESPN fallback:** uses Tickarr's single schedule endpoint first (covering 70+ leagues and 3,900+ events), querying ESPN only for the 7 token-only leagues (`f1`, `nascar`, `indycar`, `atp`, `wta`, `pga`, `ufc`) plus full Division I `ncaam`/`ncaaw` (`groups=50`) supplementation when Tickarr succeeds. Automatically falls back to all 25 ESPN scoreboards if Tickarr is unavailable, with stale-cache fallback during transient outages.
 - **Broadcast networks & stale-slot suppression:** appends broadcast network names to Live now card details (`status.detail`) and tracks undated or dateless solo-time placeholders so dead provider slots stop resurrecting across refreshes.
 
 ## Key Settings
@@ -29,7 +29,7 @@ node --test tests/plugin.test.ts
 ether plugin check .
 
 # Pack verified archive
-ether plugin pack -o dist/community.live-events-0.10.5.etherpkg .
+ether plugin pack -o dist/community.live-events-0.10.6.etherpkg .
 ```
 
 ## Notes

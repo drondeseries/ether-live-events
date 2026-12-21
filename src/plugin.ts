@@ -1,5 +1,5 @@
 /**
- * Unified Sports & Live Events Live TV plugin (community.live-events v0.10.5).
+ * Unified Sports & Live Events Live TV plugin (community.live-events v0.10.6).
  *
  * Replaces individual per-sport M3U plugins with a single KV-cached source:
  * - Blocks empty numbered channel slots (FLSP 0908, Paramount 040, DAZN 086 CA, etc.),
@@ -493,6 +493,9 @@ const ESPN_LEAGUES: {
 ];
 
 const ESPN_TOKEN_LEAGUES = ESPN_LEAGUES.filter((l) => l.matchMode === "tokens");
+const ESPN_SUPPLEMENT_LEAGUES = ESPN_LEAGUES.filter(
+  (l) => l.matchMode === "tokens" || l.id === "ncaam" || l.id === "ncaaw",
+);
 
 const NON_LIVE_CATEGORY_RE =
   /(?:^|[\s|:/(\-])(replays?|24\/7|originals?|store|vod|movies?|series|premiere)(?:$|[\s|:)\-])/i;
@@ -2523,8 +2526,8 @@ function loadEspnGames(
   bypassCache: boolean,
   tokenOnly = false,
 ): EspnGame[] {
-  const leagues = tokenOnly ? ESPN_TOKEN_LEAGUES : ESPN_LEAGUES;
-  const cacheKey = tokenOnly ? "espn_tokens_v1" : "espn_v4";
+  const leagues = tokenOnly ? ESPN_SUPPLEMENT_LEAGUES : ESPN_LEAGUES;
+  const cacheKey = tokenOnly ? "espn_supplement_v1" : "espn_v4";
   const mem = tokenOnly ? memEspnTokens : memEspn;
   if (!bypassCache && mem && nowMs - mem.storedAt < ESPN_TTL_MS) {
     return mem.value;
@@ -4562,22 +4565,186 @@ export function handle(req: Request) {
       return s <= nowMs && s + 4 * 3600 * 1000 >= nowMs;
     });
     const upcomingList = channels.filter((c) => !liveList.includes(c));
-    const fmtRow = (c: EventChannel) => {
-      const streamTag = `${c.streams.length} ${c.streams.length === 1 ? "stream" : "streams"}`;
-      const topQuality = c.streams[0] ? formatQualityBadge(c.streams[0].rawTitle || c.streams[0].name) : "";
-      const detail = [c.group, c.statusDetail, topQuality, streamTag].filter(Boolean).join(" · ");
-      return { id: c.id, line: `#${c.number} · ${c.name} (${detail})` };
-    };
-    const sourceHealthRows = [
-      ...cfg.sources.map((s, idx) => ({
-        id: `src_${idx}`,
-        line: `${s.label} (${s.kind.toUpperCase()}, priority ${s.priority})`,
+    const leadHours = getClampedNumberSetting(req, "eventLeadHours", 6, 0, 72);
+    const liveStreamsTotal = liveList.reduce((acc, c) => acc + c.streams.length, 0);
+    const liveFailoverCount = liveList.filter((c) => c.streams.length > 1).length;
+    const totalCount = channels.length;
+    const matchedPct = totalCount > 0 ? Math.round((espnMatchedCount / totalCount) * 100) : 0;
+
+    const rawTab = queryValues(req.query as Record<string, unknown> | undefined, "tab")[0] || "live";
+    const activeTab = rawTab === "upcoming" || rawTab === "sources" ? rawTab : "live";
+
+    const timingErrors = timing?.errors || [];
+    const sourceHasError = (label: string) =>
+      timingErrors.some((err) => err.toLowerCase().includes(label.toLowerCase()));
+
+    const healthItems = [
+      ...cfg.sources.map((s) => ({
+        label: s.label,
+        value: `${s.kind.toUpperCase()} · P${s.priority}`,
+        level: sourceHasError(s.label) ? "warn" : "ok",
       })),
-      ...(timing?.errors || []).map((err, idx) => ({
-        id: `err_${idx}`,
-        line: `Warning: ${sanitizeErrorText(err)}`,
-      })),
+      {
+        label: "Last refresh",
+        value: timing ? `${timing.stage} · ${(timing.elapsed / 1000).toFixed(1)}s` : "Pending",
+        level: timing ? (timingErrors.length > 0 ? "warn" : "ok") : "unknown",
+      },
     ];
+
+    const toTableRow = (c: EventChannel, isLiveRow: boolean) => {
+      const topQuality = c.streams[0] ? formatQualityBadge(c.streams[0].rawTitle || c.streams[0].name) : "";
+      const isDelayed = isLiveRow && c.liveMeta?.state === "delayed";
+      return {
+        id: c.id,
+        number: c.number,
+        name: c.name,
+        group: c.group,
+        logo: c.logo || "",
+        nowPlaying: c.statusDetail || (isLiveRow ? "Live" : "Scheduled"),
+        level: isLiveRow ? (isDelayed ? "warn" : "ok") : "off",
+        statusLabel: isLiveRow
+          ? isDelayed
+            ? c.statusDetail || "Delayed"
+            : c.statusDetail || "Live"
+          : c.statusDetail || "Upcoming",
+        statusVariant: isLiveRow ? (isDelayed ? "warning" : "success") : "secondary",
+        quality: topQuality || "HD",
+        qualityVariant: /4k|uhd/i.test(topQuality) ? "default" : topQuality ? "secondary" : "outline",
+        streamsLabel: `${c.streams.length} ${c.streams.length === 1 ? "stream" : "streams"}`,
+        streamsVariant: c.streams.length > 1 ? "success" : "secondary",
+      };
+    };
+
+    const sourceRows = cfg.sources.map((s, idx) => {
+      const hasErr = sourceHasError(s.label);
+      return {
+        id: `src_${idx}`,
+        priority: `P${s.priority}`,
+        label: s.label,
+        kind: s.kind.toUpperCase(),
+        status: hasErr ? "Warning" : "Active",
+        statusVariant: hasErr ? "warning" : "success",
+      };
+    });
+    const warningRows = timingErrors.map((err, idx) => ({
+      id: `err_${idx}`,
+      line: sanitizeErrorText(err),
+    }));
+    const stepRows = (timing?.steps || []).map((st) => ({
+      id: String(st.id),
+      step: st.line,
+    }));
+
+    const eventTableColumns = (statusHeader: string) => [
+      {
+        header: "$t:col_channel",
+        cell: {
+          kind: "widget",
+          widget: "ether.channelRow",
+          props: {
+            number: { $: "number" },
+            name: { $: "name" },
+            group: { $: "group" },
+            logo: { $: "logo" },
+            nowPlaying: { $: "nowPlaying" },
+            level: { $: "level" },
+          },
+        },
+      },
+      {
+        header: statusHeader,
+        cell: { kind: "badge", field: { $: "statusLabel" }, variant: { $: "statusVariant" } },
+      },
+      {
+        header: "$t:col_quality",
+        cell: { kind: "badge", field: { $: "quality" }, variant: { $: "qualityVariant" } },
+      },
+      {
+        header: "$t:col_streams",
+        align: "right",
+        cell: { kind: "badge", field: { $: "streamsLabel" }, variant: { $: "streamsVariant" } },
+      },
+    ];
+
+    const tabBlocks =
+      activeTab === "upcoming"
+        ? [
+            {
+              kind: "table",
+              variant: "app",
+              rows: { $: "upcomingRows" },
+              rowKey: { $: "id" },
+              empty: { title: "$t:upcoming_empty" },
+              columns: eventTableColumns("$t:col_starts"),
+            },
+          ]
+        : activeTab === "sources"
+          ? [
+              {
+                kind: "panel",
+                title: "$t:overview_source_health",
+                blocks: [
+                  ...(sourceRows.length > 0
+                    ? [
+                        {
+                          kind: "table",
+                          variant: "app",
+                          rows: { $: "sourceRows" },
+                          rowKey: { $: "id" },
+                          columns: [
+                            { header: "$t:col_priority", cell: { kind: "text", field: { $: "priority" }, numeric: true } },
+                            { header: "$t:col_source", cell: { kind: "text", field: { $: "label" } } },
+                            { header: "$t:col_type", cell: { kind: "badge", field: { $: "kind" }, variant: "secondary" } },
+                            { header: "$t:col_status", cell: { kind: "badge", field: { $: "status" }, variant: { $: "statusVariant" } } },
+                          ],
+                        },
+                      ]
+                    : [{ kind: "text", content: "$t:missing_source" }]),
+                  ...(warningRows.length > 0
+                    ? [
+                        {
+                          kind: "repeat",
+                          items: { $: "warningRows" },
+                          itemKey: { $: "id" },
+                          blocks: [{ kind: "text", content: { $: "line" }, tone: "warning" }],
+                        },
+                      ]
+                    : []),
+                ],
+              },
+              {
+                kind: "panel",
+                title: "$t:refresh_timings",
+                blocks: [
+                  {
+                    kind: "summary-line",
+                    label: "$t:last_run",
+                    value: { kind: "text", field: { $: "refreshSummary" } },
+                  },
+                  ...(stepRows.length > 0
+                    ? [
+                        {
+                          kind: "table",
+                          variant: "app",
+                          rows: { $: "stepRows" },
+                          rowKey: { $: "id" },
+                          columns: [{ header: "$t:col_pipeline_step", cell: { kind: "text", field: { $: "step" } } }],
+                        },
+                      ]
+                    : []),
+                ],
+              },
+            ]
+          : [
+              {
+                kind: "table",
+                variant: "app",
+                rows: { $: "liveRows" },
+                rowKey: { $: "id" },
+                empty: { title: "$t:live_now_empty" },
+                columns: eventTableColumns("$t:col_status"),
+              },
+            ];
 
     return {
       status: 200,
@@ -4588,49 +4755,74 @@ export function handle(req: Request) {
           layout: "detail",
           header: [{ kind: "page-header", title: "$t:overview_label", description: "$t:summary" }],
           body: [
-            { kind: "stat-tile", iconKey: "tv", accent: "primary", label: "$t:live_now", value: { $: "liveCount" } },
-            { kind: "stat-tile", iconKey: "clock", accent: "secondary", label: "$t:upcoming_events", value: { $: "upcomingCount" } },
-            { kind: "stat-tile", iconKey: "sparkles", accent: "secondary", label: "$t:matched_espn", value: { $: "espnCount" } },
+            ...(notice ? [{ kind: "text", content: notice, tone: "warning" }] : []),
             {
-              kind: "panel",
-              title: "$t:live_now",
+              kind: "grid",
               blocks: [
-                ...(notice ? [{ kind: "text", content: notice }] : []),
-                ...(liveList.length > 0
-                  ? [{ kind: "repeat", items: { $: "liveRows" }, itemKey: { $: "id" }, blocks: [{ kind: "text", content: { $: "line" } }] }]
-                  : [{ kind: "text", content: "$t:live_now_empty" }]),
+                {
+                  kind: "stat-tile",
+                  iconKey: "tv",
+                  accent: "primary",
+                  tone: "positive",
+                  label: "$t:live_now",
+                  value: { $: "liveCount" },
+                  sub: { $: "liveSub" },
+                },
+                {
+                  kind: "stat-tile",
+                  iconKey: "clock",
+                  accent: "secondary",
+                  label: "$t:upcoming_events",
+                  value: { $: "upcomingCount" },
+                  sub: { $: "upcomingSub" },
+                },
+                {
+                  kind: "stat-tile",
+                  iconKey: "star",
+                  accent: "secondary",
+                  label: "$t:matched_espn",
+                  value: { $: "espnCount" },
+                  sub: { $: "espnSub" },
+                },
               ],
             },
             {
-              kind: "panel",
-              title: "$t:upcoming_events",
-              blocks: upcomingList.length > 0
-                ? [{ kind: "repeat", items: { $: "upcomingRows" }, itemKey: { $: "id" }, blocks: [{ kind: "text", content: { $: "line" } }] }]
-                : [{ kind: "text", content: "$t:upcoming_empty" }],
+              kind: "widget",
+              widget: "ether.healthStrip",
+              props: { items: { $: "healthItems" } },
             },
             {
-              kind: "panel",
-              title: "$t:overview_source_health",
-              blocks: sourceHealthRows.length > 0
-                ? [{ kind: "repeat", items: { $: "sourceHealthRows" }, itemKey: { $: "id" }, blocks: [{ kind: "text", content: { $: "line" } }] }]
-                : [{ kind: "text", content: "$t:missing_source" }],
-            },
-            {
-              kind: "panel",
-              title: "$t:refresh_timings",
-              blocks: [{ kind: "text", content: { $: "refreshSummary" } }],
+              kind: "frame",
+              frame: "ether.tabs",
+              props: {
+                param: "tab",
+                tabs: [
+                  { key: "live", label: { $: "liveTabLabel" } },
+                  { key: "upcoming", label: { $: "upcomingTabLabel" } },
+                  { key: "sources", label: "$t:overview_source_health" },
+                ],
+              },
+              blocks: tabBlocks,
             },
           ],
         },
         data: {
           liveCount: String(liveList.length),
+          liveTabLabel: `Live now (${liveList.length})`,
+          liveSub: `${liveStreamsTotal} streams · ${liveFailoverCount} with failover`,
           upcomingCount: String(upcomingList.length),
+          upcomingTabLabel: `Upcoming (${upcomingList.length})`,
+          upcomingSub: `Within next ${leadHours}h window`,
           espnCount: String(espnMatchedCount),
-          liveRows: liveList.slice(0, 60).map(fmtRow),
-          upcomingRows: upcomingList.slice(0, 60).map(fmtRow),
-          sourceHealthRows,
+          espnSub: `${matchedPct}% of ${totalCount} channels matched`,
+          healthItems,
+          liveRows: liveList.slice(0, 100).map((c) => toTableRow(c, true)),
+          upcomingRows: upcomingList.slice(0, 100).map((c) => toTableRow(c, false)),
+          sourceRows,
+          warningRows,
+          stepRows,
           refreshSummary: timing
-            ? `${new Date(timing.started).toISOString()} · ${timing.stage} · ${timing.elapsed} ms`
+            ? `${new Date(timing.started).toISOString()} · ${timing.stage} · ${(timing.elapsed / 1000).toFixed(1)}s`
             : "No refresh recorded yet.",
         },
       },

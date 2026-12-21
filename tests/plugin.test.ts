@@ -377,7 +377,7 @@ test("non-team Tickarr events with title only are retained for matching", () => 
   assert.ok(channels[0].name.includes("Canelo"));
 });
 
-test("loadSchedules is Tickarr-first: only fetches 7 token-only ESPN leagues when Tickarr succeeds", () => {
+test("loadSchedules is Tickarr-first: only fetches 7 token-only plus D1 NCAA ESPN leagues when Tickarr succeeds", () => {
   resetMocks();
   const nowMs = Date.now();
   mockFetchImpl = (req) => {
@@ -408,7 +408,9 @@ test("loadSchedules is Tickarr-first: only fetches 7 token-only ESPN leagues whe
   const res = loadSchedules(nowMs, true, true);
   assert.equal(res.tickarrGames.length, 1);
   const espnCalls = fetchCalls.filter((u) => u.includes("site.api.espn.com"));
-  assert.equal(espnCalls.length, 7);
+  assert.equal(espnCalls.length, 9);
+  assert.equal(espnCalls.some((u) => u.includes("mens-college-basketball/scoreboard?groups=50")), true);
+  assert.equal(espnCalls.some((u) => u.includes("womens-college-basketball/scoreboard?groups=50")), true);
   assert.equal(espnCalls.some((u) => u.includes("/nfl/") || u.includes("/nba/") || u.includes("/nhl/")), false);
 });
 
@@ -741,4 +743,33 @@ test("unmatched timestamped event pads trailing postgame programme even when eve
     postStopMs >= nowMs + 175 * 60 * 1000,
     `expected trailing postgame stop >= now+175m, got ${postProg.stop}`,
   );
+});
+
+test("overview route renders tabbed native dashboard across live, upcoming, and sources tabs", () => {
+  resetMocks();
+  const baseSettings = { m3uUrl: "https://example.com/live.m3u", selectedGroups: ["Sports"] };
+  const liveRes = handle({ path: "/ether/view/overview", query: { tab: "live" }, settings: baseSettings });
+  assert.equal(liveRes.status, 200);
+  const liveBody = liveRes.body as any;
+  assert.equal(liveBody.spec.specVersion, 1);
+  assert.equal(liveBody.spec.body.some((b: any) => b.kind === "grid"), true);
+  assert.equal(liveBody.spec.body.some((b: any) => b.kind === "widget" && b.widget === "ether.healthStrip"), true);
+  const liveTabs = liveBody.spec.body.find((b: any) => b.kind === "frame" && b.frame === "ether.tabs");
+  assert.ok(liveTabs, "expected ether.tabs frame");
+  assert.equal(liveTabs.blocks[0].kind, "table");
+  assert.equal(liveTabs.blocks[0].rows.$, "liveRows");
+
+  const upRes = handle({ path: "/ether/view/overview", query: { tab: "upcoming" }, settings: baseSettings });
+  assert.equal(upRes.status, 200);
+  const upTabs = (upRes.body as any).spec.body.find((b: any) => b.kind === "frame" && b.frame === "ether.tabs");
+  assert.equal(upTabs.blocks[0].kind, "table");
+  assert.equal(upTabs.blocks[0].rows.$, "upcomingRows");
+
+  const srcRes = handle({ path: "/ether/view/overview", query: { tab: "sources" }, settings: baseSettings });
+  assert.equal(srcRes.status, 200);
+  const srcTabs = (srcRes.body as any).spec.body.find((b: any) => b.kind === "frame" && b.frame === "ether.tabs");
+  assert.equal(srcTabs.blocks[0].kind, "panel");
+  assert.equal(srcTabs.blocks[0].title, "$t:overview_source_health");
+  assert.equal(srcTabs.blocks[1].title, "$t:refresh_timings");
+  assert.equal((srcRes.body as any).data.sourceRows.length, 1);
 });
