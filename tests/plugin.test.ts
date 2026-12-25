@@ -918,3 +918,134 @@ test("tickarr team keys match city-only, State/St, and shorthand nickname feeds"
   assert.ok(channels.some((c: any) => c.guideId === "espn.ncaab.401990002"), "expected San Diego vs. Arizona State match");
   assert.ok(channels.some((c: any) => c.guideId === "espn.nba.401990003"), "expected Knicks vs. Wolves match");
 });
+
+test("uses granted ether.livetv sources with opaque streamRef and hides raw refs in Overview", () => {
+  resetMocks();
+  const prevLiveTV = (globalThis as any).ether.livetv;
+  const nowMs = Date.now();
+  const startIso = new Date(nowMs - 15 * 60 * 1000).toISOString();
+
+  (globalThis as any).ether.livetv = {
+    sources: () => [
+      {
+        id: "src-infinity",
+        name: "Infinity",
+        kind: "xtream",
+        priority: 1,
+        channelCount: 10,
+        groups: [
+          { name: "USA | Sports", channels: 5, excluded: false },
+          { name: "Live Pay-Per View", channels: 4, excluded: true },
+          { name: "Adult 18+", channels: 1, adult: true, excluded: true },
+        ],
+      },
+    ],
+    channels: (sourceId: string, opts: any) => {
+      assert.equal(sourceId, "src-infinity");
+      assert.equal(opts.includeExcluded, true);
+      assert.equal(opts.includeAdult, false);
+      return [
+        {
+          id: "ch1",
+          sourceId,
+          name: "NBA: Detroit Pistons at Boston Celtics",
+          group: "Live Pay-Per View",
+          enabled: true,
+          excluded: true,
+          streamRef: "livetv-ref://src-infinity/xt:4201",
+        },
+      ];
+    },
+  };
+
+  try {
+    mockFetchImpl = (req) => ({
+      status: 200,
+      body: req.url.includes("tickarr")
+        ? JSON.stringify({
+            events: [
+              {
+                id: "t-eth-1",
+                espn_event_id: "401990123",
+                sport_slug: "basketball",
+                league_slug: "nba",
+                league_name: "NBA",
+                away_team_name: "Detroit Pistons",
+                away_team_short_name: "Pistons",
+                away_team_abbr: "DET",
+                home_team_name: "Boston Celtics",
+                home_team_short_name: "Celtics",
+                home_team_abbr: "BOS",
+                start_time_utc: startIso,
+                status: "in_progress",
+                status_detail: "Q2 8:00",
+              },
+            ],
+          })
+        : JSON.stringify({ events: [] }),
+    });
+    mockFetchManyImpl = (reqs) => reqs.map(() => ({ status: 200, body: JSON.stringify({ events: [] }) }));
+
+    const optsRes = handle({
+      path: "/ether/options/selectedGroups",
+      settings: { hideAdultGroups: true },
+    });
+    assert.equal(optsRes.status, 200);
+    const groupVals = (optsRes.body as any[]).map((g) => g.value);
+    assert.ok(groupVals.includes("Live Pay-Per View"));
+    assert.ok(groupVals.includes("USA | Sports"));
+    assert.ok(!groupVals.includes("Adult 18+"));
+
+    loadSchedules(nowMs, true, true);
+    const chRes = handle({
+      path: "/ether/channels.json",
+      settings: {
+        selectedGroups: ["Live Pay-Per View"],
+        tickarrMode: "on",
+        filterMode: "active_events",
+        eventLeadHours: 1,
+        eventAfterHours: 1,
+      },
+    });
+    assert.equal(chRes.status, 200);
+    const channels = (chRes.body as any).channels;
+    assert.equal(channels.length, 1);
+    assert.equal(channels[0].streamRef, "livetv-ref://src-infinity/xt:4201");
+    assert.equal(channels[0].streamUrl, undefined);
+    assert.equal(channels[0].streams[0].streamRef, "livetv-ref://src-infinity/xt:4201");
+    assert.equal(channels[0].streams[0].url, undefined);
+
+    const overviewRes = handle({
+      path: "/ether/view/overview",
+      query: { tab: "live" },
+      settings: {
+        selectedGroups: ["Live Pay-Per View"],
+        tickarrMode: "on",
+        filterMode: "active_events",
+        eventLeadHours: 1,
+        eventAfterHours: 1,
+      },
+    });
+    assert.equal(overviewRes.status, 200);
+    const jsonText = JSON.stringify(overviewRes.body);
+    assert.ok(jsonText.includes("Infinity"), "expected friendly source name in overview");
+    assert.ok(!jsonText.includes("livetv-ref://"), "overview must never expose raw livetv-ref URLs");
+  } finally {
+    (globalThis as any).ether.livetv = prevLiveTV;
+  }
+});
+
+test("gracefully falls back when ether.livetv is undefined (older Ether hosts)", () => {
+  resetMocks();
+  const prevLiveTV = (globalThis as any).ether.livetv;
+  delete (globalThis as any).ether.livetv;
+  try {
+    const cfg = resolveSourceConfig({ path: "/ether/test", settings: {} });
+    assert.equal(cfg.hasAnySource, false);
+    const testRes = handle({ path: "/ether/test", settings: {} });
+    assert.equal(testRes.status, 200);
+    assert.equal((testRes.body as any).ok, false);
+  } finally {
+    (globalThis as any).ether.livetv = prevLiveTV;
+  }
+});

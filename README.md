@@ -29,7 +29,7 @@ node --test tests/plugin.test.ts
 ether plugin check .
 
 # Pack verified archive
-ether plugin pack -o dist/community.live-events-0.10.8.etherpkg .
+ether plugin pack -o dist/community.live-events-0.11.0-dev.1.etherpkg .
 ```
 
 ## Notes

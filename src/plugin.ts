@@ -1,5 +1,5 @@
 /**
- * Unified Sports & Live Events Live TV plugin (community.live-events v0.10.8).
+ * Unified Sports & Live Events Live TV plugin (community.live-events v0.11.0-dev.1).
  *
  * Replaces individual per-sport M3U plugins with a single KV-cached source:
  * - Blocks empty numbered channel slots (FLSP 0908, Paramount 040, DAZN 086 CA, etc.),
@@ -36,6 +36,46 @@ type FetchResponse = {
 
 type FetchManyResult = FetchResponse | { error: { code?: string; message?: string } };
 
+type EtherLiveTVGroup = {
+  name: string;
+  channels: number;
+  adult?: boolean;
+  excluded?: boolean;
+};
+
+type EtherLiveTVSource = {
+  id: string;
+  name: string;
+  kind: string;
+  priority?: number;
+  channelCount: number;
+  groups?: EtherLiveTVGroup[];
+  updatedAt?: string;
+};
+
+type EtherLiveTVChannelsOptions = {
+  groups?: string[];
+  includeExcluded?: boolean;
+  includeDisabled?: boolean;
+  includeAdult?: boolean;
+  maxAgeSec?: number;
+};
+
+type EtherLiveTVChannel = {
+  id: string;
+  sourceId: string;
+  name: string;
+  group?: string;
+  number?: string;
+  logo?: string;
+  guideId?: string;
+  tvgName?: string;
+  adult?: boolean;
+  excluded?: boolean;
+  enabled: boolean;
+  streamRef: string;
+};
+
 declare const ether: {
   settings?: { get(key?: string): unknown };
   secret?: { get(name: string): string };
@@ -47,6 +87,10 @@ declare const ether: {
     get(key: string): string | null;
     put(key: string, value: string): void;
     delete?(key: string): void;
+  };
+  livetv?: {
+    sources(): EtherLiveTVSource[];
+    channels(sourceId: string, opts?: EtherLiveTVChannelsOptions): EtherLiveTVChannel[];
   };
 };
 
@@ -82,6 +126,7 @@ type StreamCandidate = {
   name: string;
   url: string;
   rawTitle?: string;
+  sourceName?: string;
   sourcePriority?: number;
   sourceIndex?: number;
   targetGroup?: string;
@@ -169,6 +214,7 @@ type ParsedFeed = {
   platform: string;
   parsedStartMs: number | null;
   epgText?: string;
+  sourceName?: string;
   sourcePriority?: number;
   sourceIndex?: number;
 };
@@ -3105,7 +3151,16 @@ type XtreamSourceEntry = {
   priority: number;
 };
 
-type SourceEntry = M3uSourceEntry | XtreamSourceEntry;
+type EtherSourceEntry = {
+  kind: "ether";
+  id: string;
+  label: string;
+  providerKind: string;
+  groups: EtherLiveTVGroup[];
+  priority: number;
+};
+
+type SourceEntry = EtherSourceEntry | M3uSourceEntry | XtreamSourceEntry;
 
 type CategoryRule = {
   sourceGroup: string;
@@ -3129,9 +3184,89 @@ type ResolvedSourceConfig = {
 
 const DISCOVERED_GROUPS_TTL_MS = 6 * 3600 * 1000;
 
+function getGrantedEtherLiveTVSources(): EtherLiveTVSource[] {
+  try {
+    if (typeof ether === "undefined" || !ether?.livetv || typeof ether.livetv.sources !== "function") {
+      return [];
+    }
+    const list = ether.livetv.sources();
+    return Array.isArray(list) ? list.filter((s) => s && typeof s.id === "string" && s.id.trim()) : [];
+  } catch {
+    return [];
+  }
+}
+
+function parseEtherLiveTVFeeds(
+  src: EtherSourceEntry,
+  nowMs: number,
+  selectedGroups: string[],
+  hideAdultGroups: boolean,
+  marketScope: MarketScope = "all",
+): { feeds: ParsedFeed[]; rawCount: number; sourceGroups: string[] } {
+  const sourceGroups = src.groups.map((g) => g.name).filter(Boolean);
+  if (selectedGroups.length === 0 || !ether?.livetv || typeof ether.livetv.channels !== "function") {
+    return { feeds: [], rawCount: 0, sourceGroups };
+  }
+  const groupMatches = compileGroupMatcher(selectedGroups);
+  const matchedGroups = src.groups
+    .map((g) => g.name)
+    .filter(
+      (name) =>
+        name &&
+        !(hideAdultGroups && isAdultGroup(name)) &&
+        isGroupInMarketScope(name, marketScope) &&
+        groupMatches(name),
+    );
+  if (matchedGroups.length === 0) {
+    return { feeds: [], rawCount: 0, sourceGroups };
+  }
+  const rawChannels = ether.livetv.channels(src.id, {
+    groups: matchedGroups,
+    includeExcluded: true,
+    includeAdult: !hideAdultGroups,
+    maxAgeSec: 1800,
+  });
+  const feeds: ParsedFeed[] = [];
+  let rawCount = 0;
+  for (const ch of rawChannels || []) {
+    const streamRef = String(ch?.streamRef || "").trim();
+    if (!streamRef.startsWith("livetv-ref://")) continue;
+    const rawTitle = String(ch?.name || "").trim();
+    if (!rawTitle) continue;
+    const groupTitle = String(ch?.group || "Uncategorized").trim() || "Uncategorized";
+    if (hideAdultGroups && (ch.adult || isAdultGroup(groupTitle))) continue;
+    if (!isGroupInMarketScope(groupTitle, marketScope)) continue;
+    if (!groupMatches(groupTitle)) continue;
+    rawCount++;
+    if (isPlaceholderOrNonLive(rawTitle, false)) continue;
+    const cleanTitle = cleanEventTitle(rawTitle);
+    if (isPlaceholderOrNonLive(cleanTitle, false)) continue;
+    feeds.push({
+      rawTitle,
+      cleanTitle,
+      groupTitle,
+      tvgId: String(ch?.guideId || ""),
+      streamId: String(ch?.id || ""),
+      logo: String(ch?.logo || ""),
+      url: streamRef,
+      sport: classifySport(rawTitle, groupTitle),
+      platform: detectPlatform(rawTitle, groupTitle),
+      parsedStartMs: parseTitleTimestampMs(rawTitle, nowMs, groupTitle),
+      sourceName: src.label,
+    });
+  }
+  return { feeds, rawCount, sourceGroups };
+}
+
 function computeSourcesSig(sources: SourceEntry[]): string {
   const raw = sources
-    .map((s) => (s.kind === "m3u" ? `m3u:${s.url}` : `xt:${s.server}|${s.username}`))
+    .map((s) =>
+      s.kind === "ether"
+        ? `eth:${s.id}`
+        : s.kind === "m3u"
+          ? `m3u:${s.url}`
+          : `xt:${s.server}|${s.username}`,
+    )
     .join(";");
   return fnv1aHex(raw || "none");
 }
@@ -3198,12 +3333,21 @@ function updateKnownAndAutoGroups(
 }
 
 function discoverGroupsForSources(cfg: ResolvedSourceConfig, nowMs: number, fastOnly: boolean): string[] {
+  const discovered: string[] = [];
+  for (const src of cfg.sources) {
+    if (src.kind === "ether") {
+      for (const g of src.groups) {
+        if (g.name) discovered.push(g.name);
+      }
+    }
+  }
   const cacheKey = `discovered_groups_v1_${cfg.sourcesSig}`;
   const cached = fastOnly
     ? readKvJsonStale<string[]>(cacheKey, 7 * 24 * 3600 * 1000, nowMs)
     : readKvJson<string[]>(cacheKey, DISCOVERED_GROUPS_TTL_MS, nowMs);
-  if (cached && cached.length > 0) return cached;
-  const discovered: string[] = [];
+  if (cached && cached.length > 0) {
+    return sortDiscoveredGroups([...discovered, ...cached], cfg.selectedGroups);
+  }
   if (fastOnly) {
     const firstXtream = cfg.xtreamSources[0];
     if (firstXtream) {
@@ -3215,6 +3359,7 @@ function discoverGroupsForSources(cfg: ResolvedSourceConfig, nowMs: number, fast
     }
   } else {
     for (const src of cfg.sources) {
+      if (src.kind === "ether") continue;
       try {
         if (src.kind === "xtream") {
           discovered.push(...fetchXtreamCategoriesOnly(src.server, src.username, src.password));
@@ -3473,7 +3618,18 @@ function resolveSourceConfig(req: Request): ResolvedSourceConfig {
     }
   });
 
-  const sources: SourceEntry[] = [...m3uSources, ...xtreamSources].sort((a, b) => a.priority - b.priority);
+  const etherSources: EtherSourceEntry[] = getGrantedEtherLiveTVSources().map((s, idx) => ({
+    kind: "ether",
+    id: s.id,
+    label: s.name || s.id,
+    providerKind: s.kind || "iptv",
+    groups: Array.isArray(s.groups) ? s.groups : [],
+    priority: typeof s.priority === "number" && s.priority > 0 ? s.priority : idx + 1,
+  }));
+
+  const sources: SourceEntry[] = [...etherSources, ...m3uSources, ...xtreamSources].sort(
+    (a, b) => a.priority - b.priority,
+  );
 
   const categoryRules: CategoryRule[] = [];
   const mappingEntries = getRawListSetting(req, "categoryMappings");
@@ -3534,9 +3690,11 @@ function computeLineupCacheKey(req: Request, cfg?: ResolvedSourceConfig): string
   const afterHours = getClampedNumberSetting(req, "eventAfterHours", 1, 0, 24);
   const sourceSig = resolved.sources
     .map((s) =>
-      s.kind === "m3u"
-        ? `m3u:${s.priority}:${s.url}`
-        : `xt:${s.priority}:${s.server}|${s.username}|${s.output}`,
+      s.kind === "ether"
+        ? `eth:${s.priority}:${s.id}:${s.groups.length}`
+        : s.kind === "m3u"
+          ? `m3u:${s.priority}:${s.url}`
+          : `xt:${s.priority}:${s.server}|${s.username}|${s.output}`,
     )
     .join(";");
   const rulesSig = resolved.categoryRules.map((r) => `${r.sourceGroupLower}=>${r.targetCategory}`).join(",");
@@ -3715,7 +3873,22 @@ function getLineup(req: Request, bypassCache = false, opts?: { bypassEspn?: bool
   for (let srcIdx = 0; srcIdx < sources.length; srcIdx++) {
     const src = sources[srcIdx];
     try {
-      if (src.kind === "m3u") {
+      if (src.kind === "ether") {
+        mark(`Ether IPTV (${src.label})`);
+        const res = parseEtherLiveTVFeeds(src, nowMs, selectedGroups, hideAdultGroups, marketScope);
+        for (let i = 0; i < res.feeds.length; i++) {
+          const f = res.feeds[i];
+          f.sourcePriority = src.priority;
+          f.sourceIndex = srcIdx;
+          feeds.push(f);
+        }
+        anySucceeded = true;
+        rawCount += res.rawCount;
+        for (let i = 0; i < res.sourceGroups.length; i++) rawSourceGroups.push(res.sourceGroups[i]);
+        if (sourceStrategy === "failover" && (res.feeds.length > 0 || (selectedGroups.length === 0 && res.sourceGroups.length > 0))) {
+          break;
+        }
+      } else if (src.kind === "m3u") {
         mark(`M3U (${src.label})`);
         const res = parseM3uFeeds(src.url, nowMs, selectedGroups, hideAdultGroups, 55000, marketScope);
         for (let i = 0; i < res.feeds.length; i++) {
@@ -3845,6 +4018,7 @@ function getLineup(req: Request, bypassCache = false, opts?: { bypassEspn?: bool
       name: streamName,
       rawTitle: feed.rawTitle,
       url: feed.url,
+      sourceName: feed.sourceName,
       sourcePriority: feed.sourcePriority ?? 999,
       sourceIndex: srcIdx,
       targetGroup,
@@ -4023,6 +4197,7 @@ function getLineup(req: Request, bypassCache = false, opts?: { bypassEspn?: bool
         name: (s.name || "Stream").slice(0, 180),
         rawTitle: s.rawTitle,
         url: cleanUrl,
+        sourceName: s.sourceName,
         sourcePriority: s.sourcePriority,
         sourceIndex: s.sourceIndex,
       });
@@ -4196,7 +4371,7 @@ export function handle(req: Request) {
         status: 200,
         body: {
           ok: false,
-          message: "No M3U URL or Xtream Codes login saved in plugin settings. Click Save before running Test.",
+          message: "No IPTV source granted in plugin permissions and no M3U URL or Xtream Codes login saved in plugin settings.",
         },
       };
     }
@@ -4208,7 +4383,12 @@ export function handle(req: Request) {
       const discovered: string[] = [];
 
       for (const src of cfg.sources) {
-        if (src.kind === "xtream") {
+        if (src.kind === "ether") {
+          const groupNames = src.groups.map((g) => g.name).filter(Boolean);
+          sourceStatuses.push(`${src.label}: Ether ${src.providerKind.toUpperCase()} (${groupNames.length} groups)`);
+          discovered.push(...groupNames);
+          if (groupNames.length > 0) xtreamOk = true;
+        } else if (src.kind === "xtream") {
           const acct = checkXtreamAccount(src.server, src.username, src.password);
           if (acct.ok) xtreamOk = true;
           sourceStatuses.push(`${src.label}: ${acct.message}`);
@@ -4297,12 +4477,22 @@ export function handle(req: Request) {
           group: c.group,
           logo: c.logo,
           guideId: c.guideId,
-          streamUrl: capped[0]?.url || "",
-          streams: capped.map((s, idx) => ({
-            name: (s.name || `Stream ${idx + 1}`).slice(0, 180),
-            url: s.url,
-            priority: idx,
-          })),
+          ...(capped[0]?.url.startsWith("livetv-ref://")
+            ? { streamRef: capped[0].url }
+            : { streamUrl: capped[0]?.url || "" }),
+          streams: capped.map((s, idx) =>
+            s.url.startsWith("livetv-ref://")
+              ? {
+                  name: (s.name || `Stream ${idx + 1}`).slice(0, 180),
+                  streamRef: s.url,
+                  priority: idx,
+                }
+              : {
+                  name: (s.name || `Stream ${idx + 1}`).slice(0, 180),
+                  url: s.url,
+                  priority: idx,
+                },
+          ),
           programmes: c.programmes,
         };
       });
@@ -4658,7 +4848,9 @@ export function handle(req: Request) {
           s.sourceIndex !== undefined && cfg.sources[s.sourceIndex]?.label
             ? cfg.sources[s.sourceIndex].label
             : "Source";
-        const host = extractStreamHostname(s.url);
+        const host = s.url.startsWith("livetv-ref://")
+          ? s.sourceName || undefined
+          : extractStreamHostname(s.url);
         return {
           id: `${c.id}_s_${idx}`,
           priority: idx === 0 ? "Primary" : `Backup #${idx + 1}`,

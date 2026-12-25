@@ -1,6 +1,6 @@
 {
   "id": "community.live-events",
-  "version": "0.10.8",
+  "version": "0.11.0-dev.1",
   "name": "Sports & Live Events",
   "description": "Unified live sports and PPV event channels with multi-source failover, user-chosen categories, and optional ESPN/Tickarr guide enrichment.",
   "ether": {
@@ -26,6 +26,7 @@
       }
     },
     "permissions": {
+      "livetv": "read",
       "network": [
         "operator",
         "site.api.espn.com",
