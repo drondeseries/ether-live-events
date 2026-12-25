@@ -55,6 +55,7 @@ const {
   tzOffsetHoursFromLabel,
   parseTitleTimestampMs,
   compileGroupMatcher,
+  isLikelyLiveEventGroup,
   scoreStreamResolution,
   formatQualityBadge,
   isValidHttpUrl,
@@ -1045,6 +1046,203 @@ test("gracefully falls back when ether.livetv is undefined (older Ether hosts)",
     const testRes = handle({ path: "/ether/test", settings: {} });
     assert.equal(testRes.status, 200);
     assert.equal((testRes.body as any).ok, false);
+  } finally {
+    (globalThis as any).ether.livetv = prevLiveTV;
+  }
+});
+
+test("isLikelyLiveEventGroup matches live sports/PPV groups and excludes linear/noise groups", () => {
+  const shouldMatch = [
+    "USA | ESPN+",
+    "CA | TSN+",
+    "CA | Sportsnet +",
+    "UK | Sky Sports+",
+    "USA | BIG10+",
+    "USA | Flo Football 🏈",
+    "USA | NWSL ⚽",
+    "Live Pay-Per View 🎟️",
+    "Major League Sports (Events)",
+  ];
+  for (const g of shouldMatch) {
+    assert.equal(isLikelyLiveEventGroup(g), true, `expected match for ${g}`);
+  }
+  const shouldSkip = [
+    "Fight Club 🥊",
+    "Mainstream Sports Networks (Events)",
+    "USA | NFL Teams 🏈",
+    "USA | Sports ⚽",
+    "24/7 | Signature ✨",
+    "Replay | NBA",
+  ];
+  for (const g of shouldSkip) {
+    assert.equal(isLikelyLiveEventGroup(g), false, `expected skip for ${g}`);
+  }
+});
+
+test("autoSelectLiveGroups scans live/PPV groups on granted Ether IPTV sources when Included groups is empty", () => {
+  resetMocks();
+  const nowMs = Date.now();
+  const startIso = new Date(nowMs - 30 * 60 * 1000).toISOString();
+  const prevLiveTV = (globalThis as any).ether.livetv;
+  (globalThis as any).ether.livetv = {
+    sources() {
+      return [
+        {
+          id: "src-infinity",
+          name: "Infinity",
+          kind: "xtream",
+          priority: 1,
+          channelCount: 4,
+          groups: [
+            { name: "Live Pay-Per View", channels: 1, excluded: true },
+            { name: "USA | ESPN+", channels: 1, excluded: true },
+            { name: "USA | Sports", channels: 1 },
+            { name: "Fight Club 🥊", channels: 1, excluded: true },
+          ],
+        },
+      ];
+    },
+    channels(sourceId: string, opts: { groups?: string[] }) {
+      const requested = new Set(opts?.groups ?? []);
+      const all = [
+        {
+          id: "ch-ppv-1",
+          sourceId,
+          name: "NBA: Detroit Pistons at Boston Celtics",
+          group: "Live Pay-Per View",
+          enabled: true,
+          excluded: true,
+          streamRef: "livetv-ref://src-infinity/xt:4201",
+        },
+        {
+          id: "ch-espn-1",
+          sourceId,
+          name: "NHL: Boston Bruins at Toronto Maple Leafs",
+          group: "USA | ESPN+",
+          enabled: true,
+          excluded: true,
+          streamRef: "livetv-ref://src-infinity/xt:4202",
+        },
+        {
+          id: "ch-lin-1",
+          sourceId,
+          name: "NFL: Green Bay Packers at Chicago Bears",
+          group: "USA | Sports",
+          enabled: true,
+          excluded: false,
+          streamRef: "livetv-ref://src-infinity/xt:4203",
+        },
+        {
+          id: "ch-fc-1",
+          sourceId,
+          name: "UFC 399: Fighter A vs. Fighter B",
+          group: "Fight Club 🥊",
+          enabled: true,
+          excluded: true,
+          streamRef: "livetv-ref://src-infinity/xt:4204",
+        },
+      ];
+      return all.filter((c) => requested.has(c.group));
+    },
+  };
+
+  try {
+    mockFetchImpl = (req) => ({
+      status: 200,
+      body: req.url.includes("tickarr")
+        ? JSON.stringify({
+            events: [
+              {
+                id: "t-auto-1",
+                espn_event_id: "401991001",
+                sport_slug: "basketball",
+                league_slug: "nba",
+                league_name: "NBA",
+                away_team_name: "Detroit Pistons",
+                away_team_short_name: "Pistons",
+                away_team_abbr: "DET",
+                home_team_name: "Boston Celtics",
+                home_team_short_name: "Celtics",
+                home_team_abbr: "BOS",
+                start_time_utc: startIso,
+                status: "in_progress",
+                status_detail: "Q2 8:00",
+              },
+              {
+                id: "t-auto-2",
+                espn_event_id: "401991002",
+                sport_slug: "hockey",
+                league_slug: "nhl",
+                league_name: "NHL",
+                away_team_name: "Boston Bruins",
+                away_team_short_name: "Bruins",
+                away_team_abbr: "BOS",
+                home_team_name: "Toronto Maple Leafs",
+                home_team_short_name: "Maple Leafs",
+                home_team_abbr: "TOR",
+                start_time_utc: startIso,
+                status: "in_progress",
+                status_detail: "2nd 12:00",
+              },
+              {
+                id: "t-auto-3",
+                espn_event_id: "401991003",
+                sport_slug: "football",
+                league_slug: "nfl",
+                league_name: "NFL",
+                away_team_name: "Green Bay Packers",
+                away_team_short_name: "Packers",
+                away_team_abbr: "GB",
+                home_team_name: "Chicago Bears",
+                home_team_short_name: "Bears",
+                home_team_abbr: "CHI",
+                start_time_utc: startIso,
+                status: "in_progress",
+                status_detail: "Q3 5:00",
+              },
+            ],
+          })
+        : JSON.stringify({ events: [] }),
+    });
+    mockFetchManyImpl = (reqs) => reqs.map(() => ({ status: 200, body: JSON.stringify({ events: [] }) }));
+
+    loadSchedules(nowMs, true, true);
+
+    const autoRes = handle({
+      path: "/ether/channels.json",
+      settings: { tickarrMode: "on", filterMode: "active_events", eventLeadHours: 1, eventAfterHours: 1 },
+    });
+    assert.equal(autoRes.status, 200);
+    const autoRefs = (autoRes.body as any).channels.map((c: any) => c.streamRef).sort();
+    assert.deepEqual(autoRefs, [
+      "livetv-ref://src-infinity/xt:4201",
+      "livetv-ref://src-infinity/xt:4202",
+    ]);
+
+    const testRes = handle({ path: "/ether/test", settings: {} });
+    assert.equal(testRes.status, 200);
+    assert.equal((testRes.body as any).ok, true);
+    assert.ok(String((testRes.body as any).message).includes("Auto-selected 2 live/PPV groups"));
+
+    const offRes = handle({
+      path: "/ether/channels.json",
+      settings: { autoSelectLiveGroups: false, tickarrMode: "on", filterMode: "active_events" },
+    });
+    assert.equal(offRes.status, 200);
+    assert.equal((offRes.body as any).channels.length, 0);
+
+    const overrideRes = handle({
+      path: "/ether/channels.json",
+      settings: {
+        selectedGroups: ["USA | Sports"],
+        autoSelectLiveGroups: true,
+        tickarrMode: "on",
+        filterMode: "active_events",
+      },
+    });
+    assert.equal(overrideRes.status, 200);
+    const overrideRefs = (overrideRes.body as any).channels.map((c: any) => c.streamRef);
+    assert.deepEqual(overrideRefs, ["livetv-ref://src-infinity/xt:4203"]);
   } finally {
     (globalThis as any).ether.livetv = prevLiveTV;
   }

@@ -79,6 +79,13 @@
           "placeholder": "$t:find_group"
         },
         {
+          "default": true,
+          "hint": "$t:auto_select_live_groups_hint",
+          "key": "autoSelectLiveGroups",
+          "kind": "bool",
+          "label": "$t:auto_select_live_groups"
+        },
+        {
           "default": false,
           "hint": "$t:auto_include_new_hint",
           "key": "autoIncludeNewGroups",

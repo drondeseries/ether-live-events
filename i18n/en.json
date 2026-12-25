@@ -15,6 +15,8 @@
   "last_run": "Last run",
   "auto_include_new": "Include new groups automatically",
   "auto_include_new_hint": "Auto-scan new live/PPV groups; channels only appear within your before/after event window.",
+  "auto_select_live_groups": "Auto-select live & PPV groups",
+  "auto_select_live_groups_hint": "Auto-scan live sports and PPV groups when Included groups is empty.",
   "backup_xtream_hint": "Legacy unencrypted list: server|user|pass (optional |ts or |m3u8) or https://user:pass@server.",
   "backup_xtream_output": "Backup Xtream stream format",
   "backup_xtream_password": "Backup Xtream password",
