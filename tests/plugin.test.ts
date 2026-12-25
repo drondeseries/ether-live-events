@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 
 const kvStore = new Map<string, string>();
 const secrets = new Map<string, string>();
@@ -943,9 +944,11 @@ test("uses granted ether.livetv sources with opaque streamRef and hides raw refs
     ],
     channels: (sourceId: string, opts: any) => {
       assert.equal(sourceId, "src-infinity");
-      assert.equal(opts.includeExcluded, true);
-      assert.equal(opts.includeAdult, false);
-      return [
+      assert.deepEqual(opts.groups, ["Live Pay-Per View"]);
+      assert.equal(opts.limit, 200);
+      assert.equal(opts.cursor, undefined);
+      assert.equal("includeDisabled" in opts, false);
+      return { channels: [
         {
           id: "ch1",
           sourceId,
@@ -955,7 +958,7 @@ test("uses granted ether.livetv sources with opaque streamRef and hides raw refs
           excluded: true,
           streamRef: "livetv-ref://src-infinity/xt:4201",
         },
-      ];
+      ], nextCursor: "", truncated: false };
     },
   };
 
@@ -1079,7 +1082,7 @@ test("isLikelyLiveEventGroup matches live sports/PPV groups and excludes linear/
   }
 });
 
-test("autoSelectLiveGroups scans live/PPV groups on granted Ether IPTV sources when Included groups is empty", () => {
+test("Ether IPTV uses only manually selected groups and enabled channels", () => {
   resetMocks();
   const nowMs = Date.now();
   const startIso = new Date(nowMs - 30 * 60 * 1000).toISOString();
@@ -1102,7 +1105,7 @@ test("autoSelectLiveGroups scans live/PPV groups on granted Ether IPTV sources w
         },
       ];
     },
-    channels(sourceId: string, opts: { groups?: string[] }) {
+    channels(sourceId: string, opts: { groups?: string[]; cursor?: string }) {
       const requested = new Set(opts?.groups ?? []);
       const all = [
         {
@@ -1133,6 +1136,15 @@ test("autoSelectLiveGroups scans live/PPV groups on granted Ether IPTV sources w
           streamRef: "livetv-ref://src-infinity/xt:4203",
         },
         {
+          id: "ch-lin-disabled",
+          sourceId,
+          name: "NFL: Green Bay Packers at Chicago Bears",
+          group: "USA | Sports",
+          enabled: false,
+          excluded: false,
+          streamRef: "livetv-ref://src-infinity/xt:disabled",
+        },
+        {
           id: "ch-fc-1",
           sourceId,
           name: "UFC 399: Fighter A vs. Fighter B",
@@ -1142,7 +1154,14 @@ test("autoSelectLiveGroups scans live/PPV groups on granted Ether IPTV sources w
           streamRef: "livetv-ref://src-infinity/xt:4204",
         },
       ];
-      return all.filter((c) => requested.has(c.group));
+      if (opts.cursor === "page-2") {
+        return { channels: all.filter((c) => c.enabled && requested.has(c.group)), nextCursor: "", truncated: false };
+      }
+      return {
+        channels: all.filter((c) => !c.enabled && requested.has(c.group)),
+        nextCursor: "page-2",
+        truncated: true,
+      };
     },
   };
 
@@ -1208,21 +1227,29 @@ test("autoSelectLiveGroups scans live/PPV groups on granted Ether IPTV sources w
 
     loadSchedules(nowMs, true, true);
 
+    const selectedRes = handle({
+      path: "/ether/channels.json",
+      settings: {
+        selectedGroups: ["USA | Sports"],
+        tickarrMode: "on",
+        filterMode: "active_events",
+        eventLeadHours: 1,
+        eventAfterHours: 1,
+      },
+    });
+    assert.equal(selectedRes.status, 200);
+    assert.deepEqual((selectedRes.body as any).channels.map((c: any) => c.streamRef), ["livetv-ref://src-infinity/xt:4203"]);
+
     const autoRes = handle({
       path: "/ether/channels.json",
       settings: { tickarrMode: "on", filterMode: "active_events", eventLeadHours: 1, eventAfterHours: 1 },
     });
     assert.equal(autoRes.status, 200);
-    const autoRefs = (autoRes.body as any).channels.map((c: any) => c.streamRef).sort();
-    assert.deepEqual(autoRefs, [
-      "livetv-ref://src-infinity/xt:4201",
-      "livetv-ref://src-infinity/xt:4202",
-    ]);
+    assert.equal((autoRes.body as any).channels.length, 0, "clearing Included groups must not reuse cached Ether channels");
 
     const testRes = handle({ path: "/ether/test", settings: {} });
     assert.equal(testRes.status, 200);
     assert.equal((testRes.body as any).ok, true);
-    assert.ok(String((testRes.body as any).message).includes("Auto-selected 2 live/PPV groups"));
 
     const offRes = handle({
       path: "/ether/channels.json",
@@ -1231,18 +1258,6 @@ test("autoSelectLiveGroups scans live/PPV groups on granted Ether IPTV sources w
     assert.equal(offRes.status, 200);
     assert.equal((offRes.body as any).channels.length, 0);
 
-    const overrideRes = handle({
-      path: "/ether/channels.json",
-      settings: {
-        selectedGroups: ["USA | Sports"],
-        autoSelectLiveGroups: true,
-        tickarrMode: "on",
-        filterMode: "active_events",
-      },
-    });
-    assert.equal(overrideRes.status, 200);
-    const overrideRefs = (overrideRes.body as any).channels.map((c: any) => c.streamRef);
-    assert.deepEqual(overrideRefs, ["livetv-ref://src-infinity/xt:4203"]);
   } finally {
     (globalThis as any).ether.livetv = prevLiveTV;
   }
@@ -1317,4 +1332,61 @@ test("unified handler routes Sports feed/screen endpoints and validates leagues/
     body: { args: { event: "event:community.live-events:sports:unknown-1" } },
   });
   assert.equal(links404.status, 404);
+});
+
+test("settings schema is organized with valid i18n keys, broadcastDisplay default, and Overview drawer broadcast", () => {
+  const schema = JSON.parse(readFileSync(new URL("../settings.schema.json", import.meta.url), "utf8"));
+  const strings = JSON.parse(readFileSync(new URL("../i18n/en.json", import.meta.url), "utf8"));
+
+  const missing: string[] = [];
+  const collectRefs = (val: unknown) => {
+    if (typeof val === "string" && val.startsWith("$t:")) {
+      const key = val.slice(3);
+      if (!(key in strings)) missing.push(key);
+    } else if (Array.isArray(val)) {
+      val.forEach(collectRefs);
+    } else if (val && typeof val === "object") {
+      Object.values(val).forEach(collectRefs);
+    }
+  };
+  collectRefs(schema);
+  assert.deepEqual(missing, [], `missing i18n keys: ${missing.join(", ")}`);
+
+  const groupIds = schema.groups.map((g: any) => g.id);
+  assert.deepEqual(groupIds, ["sports_feed", "channel_groups", "lineup", "lineup_advanced", "manual_sources"]);
+  const manual = schema.groups.find((g: any) => g.id === "manual_sources");
+  assert.equal(manual.advanced, true);
+
+  const allFields = schema.groups.flatMap((g: any) => g.fields);
+  const bcast = allFields.find((f: any) => f.key === "broadcastDisplay");
+  assert.equal(bcast?.default, "status");
+  assert.equal(allFields.find((f: any) => f.key === "televisedOnly"), undefined);
+
+  const badBcast = handle({
+    method: "POST",
+    path: "/ether/configure",
+    body: { settings: { broadcastDisplay: "invalid" } },
+  });
+  assert.equal(badBcast.status, 200);
+  assert.ok((badBcast.body as any).errors.broadcastDisplay);
+
+  const okBcast = handle({
+    method: "POST",
+    path: "/ether/configure",
+    body: { settings: { broadcastDisplay: "live_only" } },
+  });
+  assert.equal(okBcast.status, 200);
+  assert.deepEqual((okBcast.body as any).errors, {});
+
+  resetMocks();
+  const ov = handle({
+    path: "/ether/view/overview",
+    settings: { leagues: ["nfl", "nba"], region: "ca", m3uUrl: "https://example.com/list.m3u" },
+  });
+  assert.equal(ov.status, 200);
+  const healthItems = (ov.body as any).data.healthItems as { label: string; value: string }[];
+  const sportsHealth = healthItems.find((h) => h.label === "Sports feed");
+  assert.equal(sportsHealth?.value, "2 leagues · CA");
+  const specStr = JSON.stringify((ov.body as any).spec);
+  assert.match(specStr, /\$t:drawer_broadcast/);
 });

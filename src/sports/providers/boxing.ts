@@ -1,8 +1,8 @@
 import { TTL_IDLE_MS } from "../cache.ts";
 import type { Competitor, LiveEventDetail, LiveEventStatus } from "../contract.ts";
-import { buildMatchHints, extractBroadcasts } from "../hints.ts";
+import { buildMatchHints, extractBroadcasts, formatBroadcastSummary } from "../hints.ts";
 import { formatEntityId, formatEventId, type LeagueConfig } from "../leagues.ts";
-import { fetchManyBounded, type ProviderRuntime } from "./types.ts";
+import { fetchManyBounded, type BroadcastDisplayMode, type ProviderRuntime } from "./types.ts";
 
 const SCHEDULE_URL = "https://www.espn.com/core/boxing/story/_/id/12508267?xhr=1";
 const CALENDAR_URL = "https://www.sync2cal.com/sports/fighting/boxing";
@@ -198,7 +198,7 @@ function matches(fighters: Fighters, date: string, other: Fighters, otherDate: s
   return pairKey(fighters) === pairKey(other) && Math.abs(Date.parse(date) - Date.parse(otherDate)) <= DAY_MS;
 }
 
-function toDetail(card: Card, calendar: CalendarEntry[], results: Result[], league: LeagueConfig, region: string, now: number): LiveEventDetail {
+function toDetail(card: Card, calendar: CalendarEntry[], results: Result[], league: LeagueConfig, region: string, now: number, broadcastDisplay: BroadcastDisplayMode = "vela_only"): LiveEventDetail {
   const main = card.bouts[0];
   const timing = calendar.find((entry) => matches(main.fighters, card.date, entry.fighters, new Date(entry.start).toISOString().slice(0, 10)));
   const start = timing ? new Date(timing.start).toISOString() : `${card.date}T12:00:00.000Z`;
@@ -230,6 +230,17 @@ function toDetail(card: Card, calendar: CalendarEntry[], results: Result[], leag
   }));
   const title = main.fighters.join(" vs. ");
   const broadcasts = extractBroadcasts(undefined, [{ names: card.broadcasters }], region);
+  const net = formatBroadcastSummary(broadcasts, 2);
+  if (net && broadcastDisplay !== "vela_only") {
+    if (status.state === "in" || status.state === "delayed") {
+      const base = status.detail || (status.state === "delayed" ? "Delayed" : "Live");
+      if (!base.toLowerCase().includes(net.toLowerCase())) {
+        status.detail = `${base} · ${net}`;
+      }
+    } else if (status.state === "pre" && broadcastDisplay === "status") {
+      status.detail = status.detail ? `${status.detail} · ${net}` : net;
+    }
+  }
   const terms = card.bouts.flatMap((bout) => [bout.fighters.join(" vs. "), ...bout.fighters]);
   return {
     id: formatEventId(league.id, cardId(card)),
@@ -255,7 +266,7 @@ function toDetail(card: Card, calendar: CalendarEntry[], results: Result[], leag
   };
 }
 
-export function getBoxingCards(league: LeagueConfig, region: string, rt: ProviderRuntime): LiveEventDetail[] {
+export function getBoxingCards(league: LeagueConfig, region: string, rt: ProviderRuntime, broadcastDisplay: BroadcastDisplayMode = "vela_only"): LiveEventDetail[] {
   const now = rt.now();
   const schedule = rt.cache.read<Card[]>("boxing:schedule");
   const calendar = rt.cache.read<CalendarEntry[]>("boxing:calendar");
@@ -316,7 +327,7 @@ export function getBoxingCards(league: LeagueConfig, region: string, rt: Provide
     if (card) card.bouts.push(outcome);
     else completed.set(key, { date: outcome.date, venue: outcome.venue, bouts: [outcome] });
   }
-  return [...cards, ...completed.values()].map((card) => toDetail(card, times, outcomes, league, region, now));
+  return [...cards, ...completed.values()].map((card) => toDetail(card, times, outcomes, league, region, now, broadcastDisplay));
 }
 
 export function checkBoxingSchedule(rt: ProviderRuntime): { ok: boolean; detail: string } {

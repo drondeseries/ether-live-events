@@ -46,12 +46,15 @@ export interface ProviderRuntime {
   log: (level: string, message: string, fields?: Record<string, unknown>) => void;
 }
 
+export type BroadcastDisplayMode = "status" | "live_only" | "vela_only";
+
 export interface ScoreboardQuery {
   leagues: LeagueConfig[];
   from?: string;
   to?: string;
   ids?: string[];
   region: string;
+  broadcastDisplay?: BroadcastDisplayMode;
 }
 
 export interface ScoreboardResult {
@@ -79,6 +82,7 @@ export interface SportsProvider {
     rawEventId: string,
     region: string,
     rt: ProviderRuntime,
+    broadcastDisplay?: BroadcastDisplayMode,
   ): LiveEventDetail | null;
   getEntities(query: EntitiesQuery, rt: ProviderRuntime): LiveEntity[];
   getStandings(query: StandingsQuery, rt: ProviderRuntime): GenericTable[];

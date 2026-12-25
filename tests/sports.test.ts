@@ -257,7 +257,7 @@ test("manifest, settings schema, i18n, and 18 default leagues satisfy contract a
 });
 
 test("maps recorded NFL, NBA, NHL, EPL, F1, PGA and UFC scoreboards to spec A2 LiveEvent shape", () => {
-  const host = createMockHost();
+  const host = createMockHost({ settings: { broadcastDisplay: "vela_only" } });
   const handle = createSportsHandler({ getEther: () => host.ether, now: host.now });
 
   const resp = handle({ method: "GET", path: "/ether/v1/live/sports/events" });
@@ -777,6 +777,7 @@ test("propagates fatal host errors, serves stale cache on transient errors, and 
   assert.deepEqual((goodCfg.body as any).settings, {
     leagues: ["nfl", "epl", "f1"],
     region: "ca",
+    broadcastDisplay: "status",
   });
 });
 
@@ -816,7 +817,7 @@ test("maps live in-progress NFL situation, probability, status.close and ranks c
   nflRaw.events = [liveEv];
 
   const host = createMockHost({
-    settings: { leagues: ["epl", "nfl"], region: "us" },
+    settings: { leagues: ["epl", "nfl"], region: "us", broadcastDisplay: "vela_only" },
     httpOverride: (req) =>
       req.url.includes("football/nfl/scoreboard")
         ? { status: 200, headers: {}, body: JSON.stringify(nflRaw) }
@@ -967,7 +968,7 @@ test("boxing cards use the normal feed and detail routes, with watch hints and r
   ]);
   let upstreamAvailable = true;
   const host = createMockHost({
-    settings: { leagues: ["boxing"], region: "us" },
+    settings: { leagues: ["boxing"], region: "us", broadcastDisplay: "vela_only" },
     nowMs: now,
     httpOverride(req) {
       const body = network.get(new URL(req.url).host);
@@ -1016,4 +1017,50 @@ test("boxing cards use the normal feed and detail routes, with watch hints and r
   assert.equal(list().find((event) => event.id === bivol.id)?.status.state, "in");
   host.setNow(Date.parse("2026-12-13T00:00:00Z"));
   assert.equal(detail(bivol.id).status.detail, "Results pending");
+});
+
+test("broadcastDisplay modes control broadcaster names in status.detail without affecting post-game", () => {
+  const nflRaw = JSON.parse(FIXTURES["football/nfl/scoreboard"]);
+  const liveEv = JSON.parse(JSON.stringify(nflRaw.events.find((e: any) => e.id === "401873070")));
+  liveEv.id = "999000111";
+  liveEv.status = {
+    clock: 134,
+    displayClock: "2:14",
+    period: 4,
+    type: { name: "STATUS_IN_PROGRESS", state: "in", detail: "2:14 - 4th", shortDetail: "2:14 - 4th" },
+  };
+  liveEv.competitions[0].status = liveEv.status;
+  liveEv.competitions[0].geoBroadcasts = [
+    { type: { shortName: "TV" }, media: { shortName: "FOX" }, region: "us" },
+    { type: { shortName: "Radio" }, media: { shortName: "SIRIUS" }, region: "us" },
+  ];
+  liveEv.competitions[0].broadcasts = [{ names: ["FOX"] }];
+  nflRaw.events = [...nflRaw.events, liveEv];
+
+  const makeHandler = (broadcastDisplay?: string) => {
+    const host = createMockHost({
+      settings: { leagues: ["nfl"], region: "us", ...(broadcastDisplay ? { broadcastDisplay } : {}) },
+      httpOverride: (req) =>
+        req.url.includes("football/nfl/scoreboard")
+          ? { status: 200, headers: {}, body: JSON.stringify(nflRaw) }
+          : null,
+    });
+    return createSportsHandler({ getEther: () => host.ether, now: host.now });
+  };
+
+  // Default ("status"): appends broadcaster to both live and pre-game; post-game stays clean.
+  const statusEvents = (makeHandler()({ method: "GET", path: "/ether/v1/live/sports/events" }).body as EventsResponse).events;
+  assert.equal(statusEvents.find((e) => e.id === "nfl-999000111")?.status.detail, "Q4 · 2:14 · FOX");
+  assert.match(statusEvents.find((e) => e.id === "nfl-401873070")?.status.detail || "", /· CBS$/);
+  assert.doesNotMatch(statusEvents.find((e) => e.id === "nfl-401873066")?.status.detail || "", /Prime Video/);
+
+  // "live_only": appends on live, keeps pre-game detail empty for local start time formatting.
+  const liveOnlyEvents = (makeHandler("live_only")({ method: "GET", path: "/ether/v1/live/sports/events" }).body as EventsResponse).events;
+  assert.equal(liveOnlyEvents.find((e) => e.id === "nfl-999000111")?.status.detail, "Q4 · 2:14 · FOX");
+  assert.equal(liveOnlyEvents.find((e) => e.id === "nfl-401873070")?.status.detail, undefined);
+
+  // "vela_only": keeps status.detail clean for minimal Vela cards/scorebugs.
+  const velaOnlyEvents = (makeHandler("vela_only")({ method: "GET", path: "/ether/v1/live/sports/events" }).body as EventsResponse).events;
+  assert.equal(velaOnlyEvents.find((e) => e.id === "nfl-999000111")?.status.detail, "Q4 · 2:14");
+  assert.equal(velaOnlyEvents.find((e) => e.id === "nfl-401873070")?.status.detail, undefined);
 });

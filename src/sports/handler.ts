@@ -33,14 +33,30 @@ import {
 import { EspnSportsProvider } from "./providers/espn.ts";
 import {
   throwIfFatalHostError,
+  type BroadcastDisplayMode,
   type ProviderRuntime,
   type SportsProvider,
 } from "./providers/types.ts";
 import { link } from "./sdk/screens.ts";
 
+export const VALID_BROADCAST_DISPLAY = new Set<BroadcastDisplayMode>([
+  "status",
+  "live_only",
+  "vela_only",
+]);
+
+export function normalizeBroadcastDisplay(raw: unknown): BroadcastDisplayMode {
+  if (typeof raw === "string") {
+    const v = raw.trim().toLowerCase() as BroadcastDisplayMode;
+    if (VALID_BROADCAST_DISPLAY.has(v)) return v;
+  }
+  return "status";
+}
+
 export interface SportsSettings {
   leagues: string[];
   region: string;
+  broadcastDisplay: BroadcastDisplayMode;
 }
 
 export interface SportsHandlerOptions {
@@ -97,11 +113,13 @@ function queryList(
 export function parseSettings(raw: Record<string, unknown> | undefined): {
   leagues: LeagueConfig[];
   region: string;
+  broadcastDisplay: BroadcastDisplayMode;
 } {
   const enabled = resolveEnabledLeagues(raw?.leagues);
   const leagues = enabled.length > 0 ? enabled : resolveEnabledLeagues(DEFAULT_LEAGUE_IDS);
   const region = normalizeRegion(raw?.region);
-  return { leagues, region };
+  const broadcastDisplay = normalizeBroadcastDisplay(raw?.broadcastDisplay);
+  return { leagues, region, broadcastDisplay };
 }
 
 export function validateConfigureBody(body: unknown): {
@@ -154,10 +172,22 @@ export function validateConfigureBody(body: unknown): {
     }
   }
 
+  let broadcastDisplay: BroadcastDisplayMode = "status";
+  if (obj.broadcastDisplay !== undefined && obj.broadcastDisplay !== "") {
+    if (
+      typeof obj.broadcastDisplay !== "string" ||
+      !VALID_BROADCAST_DISPLAY.has(obj.broadcastDisplay.trim().toLowerCase() as BroadcastDisplayMode)
+    ) {
+      errors["/broadcastDisplay"] = "must be one of status, live_only, or vela_only";
+    } else {
+      broadcastDisplay = obj.broadcastDisplay.trim().toLowerCase() as BroadcastDisplayMode;
+    }
+  }
+
   if (Object.keys(errors).length > 0) {
     return { errors };
   }
-  return { settings: { leagues: leagueIds, region } };
+  return { settings: { leagues: leagueIds, region, broadcastDisplay } };
 }
 
 function resolveRequestedLeagues(
@@ -260,7 +290,7 @@ export function createSportsHandler(
       const host = getEther();
       const baseSettings = host.settings?.get ? host.settings.get() : {};
       const rawSettings = req.settings ? { ...baseSettings, ...req.settings } : baseSettings;
-      const { leagues: enabledLeagues, region } = parseSettings(rawSettings);
+      const { leagues: enabledLeagues, region, broadcastDisplay } = parseSettings(rawSettings);
       const rt: ProviderRuntime = {
         http: host.http,
         cache: new KvCache(host.kv, now),
@@ -281,6 +311,7 @@ export function createSportsHandler(
           feed: "sports",
           leagues: enabledLeagues.map((l) => l.id),
           region,
+          broadcastDisplay,
         });
       }
 
@@ -330,6 +361,7 @@ export function createSportsHandler(
             to,
             ids: ids.length > 0 ? ids : undefined,
             region,
+            broadcastDisplay,
           },
           rt,
         );
@@ -361,6 +393,7 @@ export function createSportsHandler(
           parsed.rawEventId,
           region,
           rt,
+          broadcastDisplay,
         );
         if (!detail) {
           return errorResponse(404, "not_found", "Event not found");

@@ -39,6 +39,7 @@ import type {
 import {
   buildMatchHints,
   extractBroadcasts,
+  formatBroadcastSummary,
   type CompetitorHintInput,
   type RawEspnBroadcast,
   type RawEspnGeoBroadcast,
@@ -51,6 +52,7 @@ import {
 } from "../leagues.ts";
 import {
   fetchManyBounded,
+  type BroadcastDisplayMode,
   type EntitiesQuery,
   type ProviderRuntime,
   type ScoreboardQuery,
@@ -706,6 +708,7 @@ function extractTeamSituation(
   rawCompetitors: RawEspnCompetitor[],
   status: LiveEventStatus,
   situationOverride?: RawEspnSituation,
+  cleanClockDetail?: string,
 ): Record<string, string> | undefined {
   if (status.state !== "in" && status.state !== "delayed") {
     return undefined;
@@ -809,7 +812,7 @@ function extractTeamSituation(
   }
 
   if (status.state === "in" && status.clock && status.detail) {
-    out["Clock"] = status.detail;
+    out["Clock"] = cleanClockDetail || status.detail;
   }
 
   return Object.keys(out).length > 0 ? out : undefined;
@@ -1196,12 +1199,36 @@ function deriveEventNameHints(name?: string): string[] {
   return out;
 }
 
+function appendBroadcastToDetail(
+  state: LiveEventState,
+  detail: string | undefined,
+  rawStatus: RawEspnStatus | undefined,
+  broadcasts: Broadcast[],
+  mode: BroadcastDisplayMode,
+): string | undefined {
+  if (mode === "vela_only" || state === "post" || state === "canceled" || state === "postponed") {
+    return detail;
+  }
+  const net = formatBroadcastSummary(broadcasts, 2);
+  if (!net) return detail;
+  if (state === "in" || state === "delayed") {
+    const base = detail || (state === "delayed" ? "Delayed" : "Live");
+    return base.toLowerCase().includes(net.toLowerCase()) ? base : `${base} · ${net}`;
+  }
+  if (state === "pre" && mode === "status") {
+    const base = detail || rawStatus?.type?.shortDetail?.trim() || "";
+    return base ? `${base} · ${net}` : net;
+  }
+  return detail;
+}
+
 function mapScoreboardEvent(
   league: LeagueConfig,
   leagueRef: LeagueRef,
   rawEvent: RawEspnEvent,
   region: string,
   nowMs: number,
+  broadcastDisplay: BroadcastDisplayMode = "vela_only",
 ): LiveEvent | null {
   if (!rawEvent.id) return null;
   const comp = selectActiveCompetition(league, rawEvent);
@@ -1216,7 +1243,19 @@ function mapScoreboardEvent(
       ? rawStatus.displayClock.trim()
       : undefined;
 
-  const statusDetail = formatStatusDetail(league, state, rawStatus);
+  const broadcasts = extractBroadcasts(
+    comp?.geoBroadcasts,
+    comp?.broadcasts,
+    region,
+  );
+  const rawStatusDetail = formatStatusDetail(league, state, rawStatus);
+  const statusDetail = appendBroadcastToDetail(
+    state,
+    rawStatusDetail,
+    rawStatus,
+    broadcasts,
+    broadcastDisplay,
+  );
   const status: LiveEventStatus = { state };
   if (statusDetail) status.detail = statusDetail;
   if (period !== undefined) status.period = period;
@@ -1224,11 +1263,6 @@ function mapScoreboardEvent(
 
   const start = toRfc3339(comp?.startDate || comp?.date || rawEvent.date, nowMs);
   const updatedAt = new Date(nowMs).toISOString();
-  const broadcasts = extractBroadcasts(
-    comp?.geoBroadcasts,
-    comp?.broadcasts,
-    region,
-  );
 
   const venue =
     formatVenue(comp?.venue) ||
@@ -1266,7 +1300,7 @@ function mapScoreboardEvent(
     }
 
     if (comp) {
-      situation = extractTeamSituation(league, comp, rawCompetitors, status);
+      situation = extractTeamSituation(league, comp, rawCompetitors, status, undefined, rawStatusDetail);
       probability = extractScoreboardProbability(comp, competitors);
     }
   } else if (league.mode === "ranking") {
@@ -2090,6 +2124,8 @@ export class EspnSportsProvider implements SportsProvider {
     const nowMs = rt.now();
     const fromMs = parseDateParam(query.from);
     const toMs = parseDateParam(query.to);
+    const mode: BroadcastDisplayMode = query.broadcastDisplay ?? "vela_only";
+    const modeSuffix = mode === "vela_only" ? "" : `:${mode}`;
 
     // If specific event IDs are requested, narrow leagues to only those referenced.
     let targetLeagues = query.leagues;
@@ -2118,14 +2154,14 @@ export class EspnSportsProvider implements SportsProvider {
 
     for (const league of targetLeagues) {
       if (league.id === "boxing") {
-        for (const { tables: _tables, ...event } of getBoxingCards(league, query.region, rt)) {
+        for (const { tables: _tables, ...event } of getBoxingCards(league, query.region, rt, mode)) {
           collected.set(event.id, event);
         }
         continue;
       }
       const dateKeys = enumerateDateKeys(fromMs, toMs, league.multiDayEvent);
       for (const dateKey of dateKeys) {
-        const cacheKey = `sb:${league.id}:${dateKey}:${query.region}`;
+        const cacheKey = `sb:${league.id}:${dateKey}:${query.region}${modeSuffix}`;
         const cached = rt.cache.read<LiveEvent[]>(cacheKey);
         if (cached?.fresh) {
           for (const ev of cached.value) {
@@ -2174,6 +2210,7 @@ export class EspnSportsProvider implements SportsProvider {
               rawEv,
               query.region,
               nowMs,
+              mode,
             );
             if (ev) mapped.push(ev);
           }
@@ -2223,6 +2260,7 @@ export class EspnSportsProvider implements SportsProvider {
           parsed.rawEventId,
           query.region,
           rt,
+          mode,
         );
         if (detail) {
           const {
@@ -2250,9 +2288,11 @@ export class EspnSportsProvider implements SportsProvider {
     rawEventId: string,
     region: string,
     rt: ProviderRuntime,
+    broadcastDisplay: BroadcastDisplayMode = "vela_only",
   ): LiveEventDetail | null {
     const nowMs = rt.now();
-    const cacheKey = `ev:${league.id}:${rawEventId}:${region}`;
+    const modeSuffix = broadcastDisplay === "vela_only" ? "" : `:${broadcastDisplay}`;
+    const cacheKey = `ev:${league.id}:${rawEventId}:${region}${modeSuffix}`;
     const cached = rt.cache.read<LiveEventDetail>(cacheKey);
     if (cached?.fresh) {
       return cached.value;
@@ -2260,7 +2300,7 @@ export class EspnSportsProvider implements SportsProvider {
 
     if (league.id === "boxing") {
       const id = formatEventId(league.id, rawEventId);
-      return getBoxingCards(league, region, rt).find((card) => card.id === id) ?? null;
+      return getBoxingCards(league, region, rt, broadcastDisplay).find((card) => card.id === id) ?? null;
     }
 
     // F1, PGA, and UFC return HTTP 404 on ESPN /summary; build detail from scoreboard.
@@ -2272,6 +2312,7 @@ export class EspnSportsProvider implements SportsProvider {
         cacheKey,
         cached?.value || null,
         rt,
+        broadcastDisplay,
       );
     }
 
@@ -2288,6 +2329,7 @@ export class EspnSportsProvider implements SportsProvider {
         cacheKey,
         null,
         rt,
+        broadcastDisplay,
       );
     }
 
@@ -2308,7 +2350,19 @@ export class EspnSportsProvider implements SportsProvider {
           ? rawStatus.displayClock.trim()
           : undefined;
 
-      const statusDetail = formatStatusDetail(league, state, rawStatus);
+      const broadcasts = extractBroadcasts(
+        comp.geoBroadcasts,
+        [...(comp.broadcasts || []), ...(summary.broadcasts || [])],
+        region,
+      );
+      const rawStatusDetail = formatStatusDetail(league, state, rawStatus);
+      const statusDetail = appendBroadcastToDetail(
+        state,
+        rawStatusDetail,
+        rawStatus,
+        broadcasts,
+        broadcastDisplay,
+      );
       const status: LiveEventStatus = { state };
       if (statusDetail) status.detail = statusDetail;
       if (period !== undefined) status.period = period;
@@ -2336,11 +2390,6 @@ export class EspnSportsProvider implements SportsProvider {
         status.close = true;
       }
 
-      const broadcasts = extractBroadcasts(
-        comp.geoBroadcasts,
-        [...(comp.broadcasts || []), ...(summary.broadcasts || [])],
-        region,
-      );
       const matchHints = buildMatchHints(competitors, rawHints, undefined, broadcasts);
       const venue = formatVenue(summary.gameInfo?.venue || comp.venue);
       const situation = extractTeamSituation(
@@ -2349,6 +2398,7 @@ export class EspnSportsProvider implements SportsProvider {
         rawCompetitors,
         status,
         summary.situation,
+        rawStatusDetail,
       );
       const { probability, series } = extractWinProbability(
         league,
@@ -2404,6 +2454,7 @@ export class EspnSportsProvider implements SportsProvider {
     cacheKey: string,
     stale: LiveEventDetail | null,
     rt: ProviderRuntime,
+    broadcastDisplay: BroadcastDisplayMode = "vela_only",
   ): LiveEventDetail | null {
     const nowMs = rt.now();
     const [res] = fetchManyBounded(rt.http, [
@@ -2417,7 +2468,7 @@ export class EspnSportsProvider implements SportsProvider {
       const rawEv = (parsed.events || []).find((e) => String(e.id) === rawEventId);
       if (!rawEv) return stale;
       const leagueRef = buildLeagueRef(league, parsed);
-      const base = mapScoreboardEvent(league, leagueRef, rawEv, region, nowMs);
+      const base = mapScoreboardEvent(league, leagueRef, rawEv, region, nowMs, broadcastDisplay);
       if (!base) return stale;
 
       const tables = buildFallbackEventDetailTables(league, rawEv);

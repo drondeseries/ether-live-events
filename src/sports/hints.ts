@@ -321,3 +321,45 @@ export function buildMatchHints(
 
   return { terms, callsigns };
 }
+
+/**
+ * Formats up to `max` unique broadcast names (TV first, then streaming, falling
+ * back to radio only when no TV/streaming broadcaster is listed).
+ */
+export function formatBroadcastSummary(
+  broadcasts: Broadcast[] | undefined,
+  max = 2,
+): string {
+  if (!Array.isArray(broadcasts) || broadcasts.length === 0 || max <= 0) {
+    return "";
+  }
+  const byKind = (kind: Broadcast["kind"]): string[] => {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const b of broadcasts) {
+      if (b.kind !== kind) continue;
+      const clean = b.name.trim();
+      if (!clean) continue;
+      const key = clean.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(clean);
+    }
+    return out;
+  };
+  const ranked: string[] = [];
+  const seen = new Set<string>();
+  const push = (list: string[]) => {
+    for (const name of list) {
+      const key = name.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      ranked.push(name);
+      if (ranked.length >= max) return;
+    }
+  };
+  push(byKind("tv"));
+  if (ranked.length < max) push(byKind("stream"));
+  if (ranked.length === 0) push(byKind("radio"));
+  return ranked.join(" / ");
+}
