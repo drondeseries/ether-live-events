@@ -1,5 +1,11 @@
+import {
+  createSportsHandler,
+  parseSettings as parseSportsSettings,
+  validateConfigureBody as validateSportsConfigure,
+} from "./sports/handler.ts";
+
 /**
- * Unified Sports & Live Events Live TV plugin (community.live-events v0.11.0-dev.1).
+ * Unified Sports & Live Events plugin (community.live-events v0.11.0-dev.3).
  *
  * Replaces individual per-sport M3U plugins with a single KV-cached source:
  * - Blocks empty numbered channel slots (FLSP 0908, Paramount 040, DAZN 086 CA, etc.),
@@ -4274,11 +4280,41 @@ function cleanPath(rawPath: string): string {
   return q >= 0 ? rawPath.slice(0, q) : rawPath;
 }
 
+const sportsHandle = createSportsHandler();
+
+function isSportsFeedRoute(path: string): boolean {
+  return (
+    path === "/ether/v1/live/sports/events" ||
+    path.startsWith("/ether/v1/live/sports/events/") ||
+    path === "/ether/v1/live/sports/entities" ||
+    path === "/ether/v1/live/sports/standings" ||
+    path === "/ether/v1/screens/sports/sources/game-links"
+  );
+}
+
 export function handle(req: Request) {
   const path = cleanPath(req.path || "/");
 
   if (path === "/ether/health") {
-    return { status: 200, body: { status: "ok", reason: "" } };
+    const sportsCfg = parseSportsSettings(req.settings);
+    return {
+      status: 200,
+      body: {
+        status: "ok",
+        reason: "",
+        provider: "espn",
+        feed: "sports",
+        leagues: sportsCfg.leagues.map((l) => l.id),
+        region: sportsCfg.region,
+      },
+    };
+  }
+
+  if (isSportsFeedRoute(path)) {
+    if (path === "/ether/v1/live/sports/events" && !getBoolSetting(req, "publishLiveEvents", true)) {
+      return { status: 200, body: { events: [], nextPollSec: 60 } };
+    }
+    return sportsHandle(req as any);
   }
 
   if (path === "/ether/configure") {
@@ -4395,6 +4431,16 @@ export function handle(req: Request) {
         }
       }
     }
+    if ("leagues" in incoming || "region" in incoming) {
+      const sportsCheck = validateSportsConfigure({
+        ...(incoming.leagues !== undefined ? { leagues: incoming.leagues } : {}),
+        ...(incoming.region !== undefined ? { region: incoming.region } : {}),
+      });
+      if (sportsCheck.errors) {
+        if (sportsCheck.errors["/leagues"]) errors.leagues = sportsCheck.errors["/leagues"];
+        if (sportsCheck.errors["/region"]) errors.region = sportsCheck.errors["/region"];
+      }
+    }
     return { status: 200, body: { errors } };
   }
 
@@ -4407,6 +4453,17 @@ export function handle(req: Request) {
           body: {
             ok: false,
             message: `Incomplete Xtream settings for: ${cfg.partialXtreamLabels.join(", ")}. Enter server, username, and password and click Save before testing.`,
+          },
+        };
+      }
+      const sportsProbe = sportsHandle({ method: "POST", path: "/ether/test", settings: req.settings });
+      if (sportsProbe.status < 400 && (sportsProbe.body as { ok?: boolean } | null)?.ok) {
+        const sportsMsg = String((sportsProbe.body as { message?: string }).message || "ESPN Sports ready");
+        return {
+          status: 200,
+          body: {
+            ok: true,
+            message: `Sports feed OK (${sportsMsg}). No IPTV source granted or configured yet for Live TV event channels.`,
           },
         };
       }

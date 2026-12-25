@@ -1247,3 +1247,74 @@ test("autoSelectLiveGroups scans live/PPV groups on granted Ether IPTV sources w
     (globalThis as any).ether.livetv = prevLiveTV;
   }
 });
+
+test("unified handler routes Sports feed/screen endpoints and validates leagues/region", () => {
+  resetMocks();
+  const health = handle({ path: "/ether/health", settings: { leagues: ["nfl", "nba"], region: "ca" } });
+  assert.equal(health.status, 200);
+  assert.equal((health.body as any).feed, "sports");
+  assert.deepEqual((health.body as any).leagues, ["nfl", "nba"]);
+  assert.equal((health.body as any).region, "ca");
+
+  const badCfg = handle({
+    method: "POST",
+    path: "/ether/configure",
+    body: { settings: { leagues: ["not-a-league"], region: "mars" } },
+  });
+  assert.equal(badCfg.status, 200);
+  assert.ok((badCfg.body as any).errors.leagues);
+  assert.ok((badCfg.body as any).errors.region);
+
+  const okCfg = handle({
+    method: "POST",
+    path: "/ether/configure",
+    body: { settings: { leagues: ["nfl", "epl"], region: "us" } },
+  });
+  assert.equal(okCfg.status, 200);
+  assert.deepEqual((okCfg.body as any).errors, {});
+
+  // publishLiveEvents: false suppresses /ether/v1/live/sports/events with zero outbound calls.
+  const suppressed = handle({
+    method: "GET",
+    path: "/ether/v1/live/sports/events",
+    settings: { publishLiveEvents: false },
+  });
+  assert.equal(suppressed.status, 200);
+  assert.deepEqual(suppressed.body, { events: [], nextPollSec: 60 });
+  assert.equal(fetchCalls.length, 0);
+
+  mockFetchManyImpl = (reqs) => reqs.map(() => ({ status: 200, body: JSON.stringify({ events: [], children: [] }) }));
+  const eventsRes = handle({
+    method: "GET",
+    path: "/ether/v1/live/sports/events",
+    query: { league: "nfl" },
+    settings: { leagues: ["nfl"], region: "us" },
+  });
+  assert.equal(eventsRes.status, 200);
+  assert.ok(Array.isArray((eventsRes.body as any).events));
+
+  const standingsRes = handle({
+    method: "GET",
+    path: "/ether/v1/live/sports/standings",
+    query: { league: "nfl" },
+    settings: { leagues: ["nfl"], region: "us" },
+  });
+  assert.equal(standingsRes.status, 200);
+  assert.ok(Array.isArray((standingsRes.body as any).tables));
+
+  const entitiesRes = handle({
+    method: "GET",
+    path: "/ether/v1/live/sports/entities",
+    query: { kind: "team", league: "nfl" },
+    settings: { leagues: ["nfl"], region: "us" },
+  });
+  assert.equal(entitiesRes.status, 200);
+  assert.ok(Array.isArray((entitiesRes.body as any).entities));
+
+  const links404 = handle({
+    method: "POST",
+    path: "/ether/v1/screens/sports/sources/game-links",
+    body: { args: { event: "event:community.live-events:sports:unknown-1" } },
+  });
+  assert.equal(links404.status, 404);
+});
