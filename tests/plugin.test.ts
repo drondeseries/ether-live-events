@@ -1245,7 +1245,11 @@ test("Ether IPTV uses only manually selected groups and enabled channels", () =>
       settings: { tickarrMode: "on", filterMode: "active_events", eventLeadHours: 1, eventAfterHours: 1 },
     });
     assert.equal(autoRes.status, 200);
-    assert.equal((autoRes.body as any).channels.length, 0, "clearing Included groups must not reuse cached Ether channels");
+    const autoRefs = ((autoRes.body as any).channels as any[]).map((c) => c.streamRef).sort();
+    assert.deepEqual(autoRefs, [
+      "livetv-ref://src-infinity/xt:4201",
+      "livetv-ref://src-infinity/xt:4202",
+    ], "default autoSelectLiveGroups must auto-select live/PPV groups when Included groups is empty");
 
     const testRes = handle({ path: "/ether/test", settings: {} });
     assert.equal(testRes.status, 200);
@@ -1257,6 +1261,47 @@ test("Ether IPTV uses only manually selected groups and enabled channels", () =>
     });
     assert.equal(offRes.status, 200);
     assert.equal((offRes.body as any).channels.length, 0);
+
+    // Legacy plain-array response without an explicit `enabled` field must still work (beta11-iptv-grants).
+    (globalThis as any).ether.livetv = {
+      sources: (globalThis as any).ether.livetv.sources,
+      channels(sourceId: string, opts: { groups?: string[]; includeExcluded?: boolean }) {
+        assert.equal(opts.includeExcluded, true);
+        const requested = new Set(opts?.groups ?? []);
+        return [
+          {
+            id: "ch-legacy-1",
+            sourceId,
+            name: "NBA: Detroit Pistons at Boston Celtics",
+            group: "Live Pay-Per View",
+            streamRef: "livetv-ref://src-infinity/xt:legacy1",
+          },
+          {
+            id: "ch-legacy-off",
+            sourceId,
+            name: "NHL: Boston Bruins at Toronto Maple Leafs",
+            group: "USA | ESPN+",
+            enabled: false,
+            streamRef: "livetv-ref://src-infinity/xt:legacyoff",
+          },
+        ].filter((c) => requested.has(c.group));
+      },
+    };
+    const legacyRes = handle({
+      path: "/ether/channels.json",
+      settings: {
+        selectedGroups: ["Live Pay-Per View", "USA | ESPN+"],
+        tickarrMode: "on",
+        filterMode: "active_events",
+        eventLeadHours: 1,
+        eventAfterHours: 1,
+      },
+    });
+    assert.equal(legacyRes.status, 200);
+    assert.deepEqual(
+      (legacyRes.body as any).channels.map((c: any) => c.streamRef),
+      ["livetv-ref://src-infinity/xt:legacy1"],
+    );
 
   } finally {
     (globalThis as any).ether.livetv = prevLiveTV;

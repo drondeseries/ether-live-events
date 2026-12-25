@@ -5,7 +5,7 @@ import {
 } from "./sports/handler.ts";
 
 /**
- * Unified Sports & Live Events plugin (community.live-events v0.11.0-dev.4).
+ * Unified Sports & Live Events plugin (community.live-events v0.11.0-dev.5).
  *
  * Replaces individual per-sport M3U plugins with a single KV-cached source:
  * - Blocks empty numbered channel slots (FLSP 0908, Paramount 040, DAZN 086 CA, etc.),
@@ -61,6 +61,7 @@ type EtherLiveTVSource = {
 
 type EtherLiveTVChannelsOptions = {
   groups?: string[];
+  includeExcluded?: boolean;
   includeDisabled?: boolean;
   limit?: number;
   cursor?: string;
@@ -97,7 +98,7 @@ declare const ether: {
   };
   livetv?: {
     sources(): EtherLiveTVSource[];
-    channels(sourceId: string, opts?: EtherLiveTVChannelsOptions): EtherLiveTVChannelsPage;
+    channels(sourceId: string, opts?: EtherLiveTVChannelsOptions): EtherLiveTVChannelsPage | EtherLiveTVChannel[];
   };
 };
 
@@ -3240,17 +3241,26 @@ function parseEtherLiveTVFeeds(
       if (seenCursors.has(cursor)) break;
       seenCursors.add(cursor);
     }
-    const page = ether.livetv.channels(src.id, { groups: matchedGroups, limit: 200, cursor });
-    if (!page || !Array.isArray(page.channels)) break;
-    channels.push(...page.channels);
-    const nextCursor = typeof page.nextCursor === "string" ? page.nextCursor.trim() : "";
+    const raw = ether.livetv.channels(src.id, {
+      groups: matchedGroups,
+      includeExcluded: true,
+      limit: 200,
+      cursor,
+    });
+    if (Array.isArray(raw)) {
+      channels.push(...raw);
+      break;
+    }
+    if (!raw || !Array.isArray(raw.channels)) break;
+    channels.push(...raw.channels);
+    const nextCursor = typeof raw.nextCursor === "string" ? raw.nextCursor.trim() : "";
     if (!nextCursor || nextCursor === cursor) break;
     cursor = nextCursor;
   }
   const feeds: ParsedFeed[] = [];
   let rawCount = 0;
   for (const ch of channels) {
-    if (ch?.enabled !== true) continue;
+    if (ch?.enabled === false) continue;
     const streamRef = String(ch?.streamRef || "").trim();
     if (!streamRef.startsWith("livetv-ref://")) continue;
     const rawTitle = String(ch?.name || "").trim();
@@ -3939,7 +3949,7 @@ function getLineup(req: Request, bypassCache = false, opts?: { bypassEspn?: bool
     try {
       if (src.kind === "ether") {
         mark(`Ether IPTV (${src.label})`);
-        const res = parseEtherLiveTVFeeds(src, nowMs, manuallySelectedGroups, hideAdultGroups, marketScope);
+        const res = parseEtherLiveTVFeeds(src, nowMs, selectedGroups, hideAdultGroups, marketScope);
         for (let i = 0; i < res.feeds.length; i++) {
           const f = res.feeds[i];
           f.sourcePriority = src.priority;
