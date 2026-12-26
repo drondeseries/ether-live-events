@@ -781,6 +781,7 @@ test("propagates fatal host errors, serves stale cache on transient errors, and 
     leagues: ["nfl", "epl", "f1"],
     region: "ca",
     broadcastDisplay: "vela_only",
+    standingsDefaultLeague: "auto",
   });
 });
 
