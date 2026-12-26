@@ -27,7 +27,7 @@
     "noFavourites": "Follow teams below and their games show up here.", "noFavouriteGames": "No games for your teams on this day.",
     "noGames": "No games on this day.", "watchOn": "Watch on {arg.name}{arg.number| · }", "fromStart": "Watch from start",
     "addToMultiview": "Add to multiview", "gameDetails": "Game details", "recap": "Box score and plays",
-    "onBroadcast": "On {arg.name}{arg.more| · }", "spoilersHidden": "Spoilers hidden", "resultHidden": "Result hidden",
+    "onBroadcast": "On {arg.name}{arg.more| / }", "spoilersHidden": "Spoilers hidden", "resultHidden": "Result hidden",
     "winProbability": "Win probability · {arg.abbr} {arg.share}%", "favouriteFailed": "That team could not be saved. Try again.",
     "follow": "Follow {arg.name}", "unfollow": "Unfollow {arg.name}", "loading": "Loading sports",
     "unavailable": "Sports is unavailable right now", "retry": "Try again", "live": "Live"
@@ -54,9 +54,9 @@
       "children": [
         { "type": "box", "style": { "flex-direction": "row", "align-items": "center", "gap": "6px", "flex-shrink": "1" }, "children": [
           { "type": "use", "template": "vela:liveBadge", "with": { "small": "true" }, "when": [{ "test": "e.phase", "is": "eq", "value": "live" }, { "test": "e.spoiler", "not": true }] },
-          { "type": "use", "template": "metaText", "with": { "text": "{e.league.label} · {e.detail}" }, "when": [{ "test": "e.phase", "is": "eq", "value": "live" }] },
-          { "type": "use", "template": "metaText", "with": { "text": "{e.start|start}" }, "when": [{ "test": "e.phase", "is": "eq", "value": "upcoming" }, { "test": "e.detail", "not": true }] },
-          { "type": "use", "template": "metaText", "with": { "text": "{e.detail}" }, "when": [{ "test": "e.phase", "is": "eq", "value": "upcoming" }, { "test": "e.detail" }] },
+          { "type": "use", "template": "metaText", "with": { "text": "{e.league.label} · {e.detail}{e.watch.airing.0.name| · }{e.watch.airing.1.name| / }" }, "when": [{ "test": "e.phase", "is": "eq", "value": "live" }] },
+          { "type": "use", "template": "metaText", "with": { "text": "{e.start|start}{e.watch.airing.0.name| · }{e.watch.airing.1.name| / }" }, "when": [{ "test": "e.phase", "is": "eq", "value": "upcoming" }, { "test": "e.detail", "not": true }] },
+          { "type": "use", "template": "metaText", "with": { "text": "{e.detail}{e.watch.airing.0.name| · }{e.watch.airing.1.name| / }" }, "when": [{ "test": "e.phase", "is": "eq", "value": "upcoming" }, { "test": "e.detail" }] },
           { "type": "use", "template": "metaText", "with": { "text": "{e.detail}" }, "when": [{ "test": "e.phase", "is": "ne", "value": "live" }, { "test": "e.phase", "is": "ne", "value": "upcoming" }] }
         ] },
         { "type": "use", "template": "metaText", "with": { "text": "{s:closeGame}" }, "when": [{ "test": "e.phase", "is": "eq", "value": "live" }, { "test": "e.close" }], "style": { "max-width": "50%" } },
@@ -125,11 +125,11 @@
         { "type": "box", "style": { "flex-direction": "row", "align-items": "center", "justify-content": "space-between", "gap": "8px", "margin-bottom": "8px" }, "children": [
           { "type": "box", "style": { "flex-direction": "row", "align-items": "center", "gap": "6px", "flex-shrink": "1" }, "children": [
             { "type": "use", "template": "vela:liveBadge", "with": { "small": "true" }, "when": [{ "test": "e.phase", "is": "eq", "value": "live" }, { "test": "e.spoiler", "not": true }] },
-            { "type": "use", "template": "metaText", "with": { "text": "{e.league.label} · {e.detail}" }, "when": [{ "test": "e.phase", "is": "ne", "value": "upcoming" }] },
-            { "type": "use", "template": "metaText", "with": { "text": "{e.league.label} · {e.start|start}" }, "when": [{ "test": "e.phase", "is": "eq", "value": "upcoming" }, { "test": "e.detail", "not": true }] },
-            { "type": "use", "template": "metaText", "with": { "text": "{e.league.label} · {e.detail}" }, "when": [{ "test": "e.phase", "is": "eq", "value": "upcoming" }, { "test": "e.detail" }] } ] },
-          { "type": "use", "template": "metaText", "with": { "text": "{e.watch.primary.name}{e.watch.primary.number| · }" }, "when": [{ "test": "e.watch.primary.channelId" }], "style": { "max-width": "50%" } },
-          { "type": "use", "template": "metaText", "with": { "text": "{e.watch.airing.0.name}{e.watch.airing.1.name| · }" }, "when": [{ "test": "e.watch.primary.channelId", "not": true }, { "test": "e.watch.airing.0.name" }], "style": { "max-width": "50%" } } ] },
+            { "type": "use", "template": "metaText", "with": { "text": "{e.league.label} · {e.detail}{e.watch.airing.0.name| · }{e.watch.airing.1.name| / }" }, "when": [{ "test": "e.phase", "is": "eq", "value": "live" }] },
+            { "type": "use", "template": "metaText", "with": { "text": "{e.league.label} · {e.detail}" }, "when": [{ "test": "e.phase", "is": "ne", "value": "live" }, { "test": "e.phase", "is": "ne", "value": "upcoming" }] },
+            { "type": "use", "template": "metaText", "with": { "text": "{e.league.label} · {e.start|start}{e.watch.airing.0.name| · }{e.watch.airing.1.name| / }" }, "when": [{ "test": "e.phase", "is": "eq", "value": "upcoming" }, { "test": "e.detail", "not": true }] },
+            { "type": "use", "template": "metaText", "with": { "text": "{e.league.label} · {e.detail}{e.watch.airing.0.name| · }{e.watch.airing.1.name| / }" }, "when": [{ "test": "e.phase", "is": "eq", "value": "upcoming" }, { "test": "e.detail" }] } ] },
+          { "type": "use", "template": "metaText", "with": { "text": "{e.watch.primary.name}{e.watch.primary.number| · }" }, "when": [{ "test": "e.watch.primary.channelId" }], "style": { "max-width": "50%" } } ] },
         { "type": "repeat", "over": "e.sides", "as": "side", "when": [{ "test": "e.sides" }], "item": { "type": "box", "style": { "flex-direction": "row", "align-items": "center", "gap": "8px", "padding": "1px 0" }, "children": [
           { "type": "text", "text": "{side.short}", "style": { "flex": "1", "font-size": "13.5px", "line-height": "1.25", "font-weight": "600", "color": "$ui.ink", "line-clamp": "1", "text-overflow": "ellipsis" },
             "states": [{ "when": [{ "test": "side.loser" }], "style": { "flex": "1", "font-size": "13.5px", "line-height": "1.25", "font-weight": "600", "color": "$ui.ink", "opacity": "0.6", "line-clamp": "1", "text-overflow": "ellipsis" } }] },
@@ -241,7 +241,7 @@
               "press": { "action": "multiview", "args": { "channel": "{e.watch.primary.channelId}" } } },
             { "type": "use", "template": "heroButton", "id": "sports-hero-details", "testId": "sports-hero-details", "with": { "label": "{s:gameDetails}", "glyph": "list" },
               "press": { "action": "navigate", "args": { "page": "game", "event": "{e.$key}" } } },
-            { "type": "box", "when": [{ "test": "e.watch.primary.channelId", "not": true }, { "test": "e.watch.airing.0.name" }],
+            { "type": "box", "when": [{ "test": "e.watch.airing.0.name" }, { "test": "e.phase", "is": "ne", "value": "final" }],
               "style": { "flex-direction": "row", "flex-shrink": "1", "align-items": "center", "gap": "7px", "height": "42px", "padding": "0 4px" }, "children": [
               { "type": "icon", "symbol": "tv", "style": { "width": "15px", "height": "15px", "color": "#ffffffb3" } },
               { "type": "text", "text": "{s:onBroadcast|with:name=e.watch.airing.0.name,more=e.watch.airing.1.name}",

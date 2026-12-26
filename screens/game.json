@@ -12,7 +12,7 @@
   "focus": { "initial": "sports-watch-0" },
   "strings": {
     "whereToWatch": "Where to watch", "watchOn": "Watch on {arg.name}{arg.number| · }", "fromStart": "Watch from start", "addToMultiview": "Add to multiview",
-    "onBroadcast": "On {arg.name}{arg.more| · }", "broadcastLine": "Broadcast on {arg.name}{arg.more| · }",
+    "onBroadcast": "On {arg.name}{arg.more| / }", "broadcastLine": "Broadcast on {arg.name}{arg.more| / }",
     "probability": "Win probability", "plays": "Plays", "noPlays": "Plays appear here once the game starts.",
     "spoilersHidden": "Spoilers hidden", "revealTitle": "The score is hidden", "revealBody": "You are in spoiler-free mode. Reveal this game's score, plays and box score?",
     "reveal": "Reveal score", "revealFailed": "The score could not be revealed. Try again.", "starts": "Starts", "closeGame": "Close game",

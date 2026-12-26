@@ -429,6 +429,7 @@ function enumerateDateKeys(
   fromMs: number | null,
   toMs: number | null,
   multiDayEvent: boolean,
+  nowMs: number,
 ): string[] {
   if (fromMs === null && toMs === null) {
     return ["current"];
@@ -451,7 +452,21 @@ function enumerateDateKeys(
   // coalesce <=26h timezone-shifted single-day windows into one ESPN date.
   if (clampedEnd - start <= SINGLE_DAY_COALESCE_MS) {
     const mid = Math.floor((start + clampedEnd) / 2);
-    return [formatYyyymmddUtc(mid)];
+    const dayKey = formatYyyymmddUtc(mid);
+    const keys = [dayKey];
+    // When the queried day covers "now", include ESPN's active slate ("current")
+    // and, past UTC midnight (00:00Z-09:59Z), the prior slate date where ESPN
+    // still files US evening and late-night games.
+    if (start <= nowMs && nowMs <= clampedEnd + 6 * 3_600_000) {
+      if (new Date(nowMs).getUTCHours() < 10) {
+        const prevKey = formatYyyymmddUtc(mid - DAY_MS);
+        if (prevKey !== dayKey) {
+          keys.push(prevKey);
+        }
+      }
+      keys.push("current");
+    }
+    return keys;
   }
 
   const out: string[] = [];
@@ -2159,7 +2174,7 @@ export class EspnSportsProvider implements SportsProvider {
         }
         continue;
       }
-      const dateKeys = enumerateDateKeys(fromMs, toMs, league.multiDayEvent);
+      const dateKeys = enumerateDateKeys(fromMs, toMs, league.multiDayEvent, nowMs);
       for (const dateKey of dateKeys) {
         const cacheKey = `sb:${league.id}:${dateKey}:${query.region}${modeSuffix}`;
         const cached = rt.cache.read<LiveEvent[]>(cacheKey);

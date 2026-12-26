@@ -1067,3 +1067,60 @@ test("broadcastDisplay modes control broadcaster names in status.detail without 
   assert.equal(liveOnlyEvents.find((e) => e.id === "nfl-999000111")?.status.detail, "Q4 · 2:14 · FOX");
   assert.equal(liveOnlyEvents.find((e) => e.id === "nfl-401873070")?.status.detail, undefined);
 });
+
+test("single-day UTC query after midnight still includes live US late-night game from prior ESPN slate", () => {
+  const nbaRaw = JSON.parse(FIXTURES["basketball/nba/scoreboard"]);
+  const baseEv = nbaRaw.events[0];
+
+  const liveDec25 = JSON.parse(JSON.stringify(baseEv));
+  liveDec25.id = "401909101";
+  liveDec25.date = "2026-12-26T03:30Z";
+  liveDec25.status = {
+    clock: 0,
+    displayClock: "0.0",
+    period: 3,
+    type: { id: "2", name: "STATUS_END_PERIOD", state: "in", completed: false, shortDetail: "End of 3rd", detail: "End of 3rd" },
+  };
+  liveDec25.competitions[0].date = liveDec25.date;
+  liveDec25.competitions[0].startDate = liveDec25.date;
+  liveDec25.competitions[0].status = liveDec25.status;
+
+  const preDec26 = JSON.parse(JSON.stringify(baseEv));
+  preDec26.id = "401910187";
+  preDec26.date = "2026-12-26T18:00Z";
+  preDec26.status = {
+    clock: 0,
+    displayClock: "0.0",
+    period: 0,
+    type: { id: "1", name: "STATUS_SCHEDULED", state: "pre", completed: false, shortDetail: "12/26 - 1:00 PM EST" },
+  };
+  preDec26.competitions[0].date = preDec26.date;
+  preDec26.competitions[0].startDate = preDec26.date;
+  preDec26.competitions[0].status = preDec26.status;
+
+  const host = createMockHost({
+    settings: { leagues: ["nba"], region: "us", broadcastDisplay: "vela_only" },
+    nowMs: Date.parse("2026-12-26T05:30:00.000Z"),
+    httpOverride: (req) => {
+      if (!req.url.includes("basketball/nba/scoreboard")) return null;
+      if (req.url.includes("dates=20261226")) {
+        return { status: 200, headers: {}, body: JSON.stringify({ ...nbaRaw, events: [preDec26] }) };
+      }
+      if (req.url.includes("dates=20261225") || !req.url.includes("dates=")) {
+        return { status: 200, headers: {}, body: JSON.stringify({ ...nbaRaw, events: [liveDec25] }) };
+      }
+      return { status: 200, headers: {}, body: JSON.stringify({ ...nbaRaw, events: [] }) };
+    },
+  });
+  const handle = createSportsHandler({ getEther: () => host.ether, now: host.now });
+
+  const resp = handle({
+    method: "GET",
+    path: "/ether/v1/live/sports/events",
+    query: { league: "nba", from: "2026-12-26T00:00:00Z", to: "2026-12-27T00:00:00Z" },
+  });
+  assert.equal(resp.status, 200);
+  const ids = (resp.body as EventsResponse).events.map((e) => e.id);
+  assert.ok(ids.includes("nba-401909101"), `expected live game nba-401909101 in ${ids.join(", ")}`);
+  assert.ok(ids.includes("nba-401910187"), `expected upcoming game nba-401910187 in ${ids.join(", ")}`);
+});
