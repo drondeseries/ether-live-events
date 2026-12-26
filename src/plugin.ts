@@ -2989,10 +2989,10 @@ function buildMatchedProgrammes(
     progs.push({
       id: `${guideId}_${preStartMs}`,
       channelId: guideId,
-      title: `Pregame: ${title}`,
+      title: "Pregame: Standing by",
       start: new Date(preStartMs).toISOString(),
       stop: new Date(startMs).toISOString(),
-      description: desc,
+      description: "Event coverage begins at the scheduled start time.",
     });
   }
   progs.push({
@@ -3007,10 +3007,10 @@ function buildMatchedProgrammes(
     progs.push({
       id: `${guideId}_${endMs}`,
       channelId: guideId,
-      title: `Postgame & Replay: ${title}`,
+      title: "Postgame & Replay: Coverage",
       start: new Date(endMs).toISOString(),
       stop: new Date(postEndMs).toISOString(),
-      description: desc,
+      description: "Postgame and replay window.",
     });
   }
   return progs;
@@ -3049,10 +3049,10 @@ function buildFallbackProgrammes(
     progs.push({
       id: `${guideId}_pre`,
       channelId: guideId,
-      title: `Pregame: ${title}`,
+      title: "Pregame: Standing by",
       start: new Date(preStart).toISOString(),
       stop: new Date(baseStart).toISOString(),
-      description: desc,
+      description: "Event coverage begins at the scheduled start time.",
     });
   }
   progs.push({
@@ -3067,10 +3067,10 @@ function buildFallbackProgrammes(
     progs.push({
       id: `${guideId}_post`,
       channelId: guideId,
-      title: `Postgame & Replay: ${title}`,
+      title: "Postgame & Replay: Coverage",
       start: new Date(liveEnd).toISOString(),
       stop: new Date(postEnd).toISOString(),
-      description: desc,
+      description: "Postgame and replay window.",
     });
   }
   return progs;
@@ -3785,7 +3785,7 @@ function computeLineupCacheKey(req: Request, cfg?: ResolvedSourceConfig): string
   const rulesSig = resolved.categoryRules.map((r) => `${r.sourceGroupLower}=>${r.targetCategory}`).join(",");
   const manualGroupSig = resolved.manuallySelectedGroups.join(",");
   const groupSig = `${resolved.selectedGroups.join(",")}|manual:${manualGroupSig}|${rulesSig}|${resolved.hideAdultGroups ? "1" : "0"}|${resolved.autoIncludeNewGroups ? "1" : "0"}|${resolved.autoSelectLiveGroups ? "1" : "0"}`;
-  return `lineup_v32_${getSetting(req, "tickarrMode", "on") === "on" ? "1" : "0"}_${fnv1aHex(`${resolved.sourceStrategy}|${sourceSig}|${groupSig}|${startNo}|${groupMode}|${filterMode}|${marketScope}|${eventDedupeMode}|${leadHours}|${afterHours}`)}`;
+  return `lineup_v33_${getSetting(req, "tickarrMode", "on") === "on" ? "1" : "0"}_${fnv1aHex(`${resolved.sourceStrategy}|${sourceSig}|${groupSig}|${startNo}|${groupMode}|${filterMode}|${marketScope}|${eventDedupeMode}|${leadHours}|${afterHours}`)}`;
 }
 
 function espnGameToLiveEvent(g: EspnGame, nowMs: number): StoredLiveEvent["event"] {

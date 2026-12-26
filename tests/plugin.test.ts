@@ -669,10 +669,14 @@ test("live matched events slide programme stop forward and finished events snap 
   const ch1 = channels.find((c: any) => String(c.name).includes("Arsenal"));
   assert.ok(ch1, "expected Arsenal vs Chelsea channel");
   assert.equal(ch1.guideId, "espn.epl.9990001");
+  const preProg1 = ch1.programmes.find((p: any) => String(p.title).startsWith("Pregame:"));
+  assert.ok(preProg1, "expected pregame programme for Arsenal vs Chelsea");
+  assert.doesNotMatch(`${preProg1.title} ${preProg1.description || ""}`, /Arsenal|Chelsea/i);
   const liveProg1 = ch1.programmes.find(
     (p: any) => !String(p.title).startsWith("Pregame:") && !String(p.title).startsWith("Postgame"),
   );
   assert.ok(liveProg1, "expected live programme for Arsenal vs Chelsea");
+  assert.match(liveProg1.title, /Chelsea.*Arsenal/i);
   const stopMs1 = Date.parse(liveProg1.stop);
   assert.ok(
     stopMs1 >= nowMs + 115 * 60 * 1000 && stopMs1 <= nowMs + 130 * 60 * 1000,
@@ -693,6 +697,7 @@ test("live matched events slide programme stop forward and finished events snap 
   );
   const postProg2 = ch2.programmes.find((p: any) => String(p.title).startsWith("Postgame & Replay:"));
   assert.ok(postProg2, "expected trailing Postgame & Replay programme for Liverpool vs Everton");
+  assert.doesNotMatch(`${postProg2.title} ${postProg2.description || ""}`, /Liverpool|Everton/i);
   const postStopMs2 = Date.parse(postProg2.stop);
   assert.ok(
     postStopMs2 >= nowMs + 175 * 60 * 1000,
