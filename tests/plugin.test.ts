@@ -70,6 +70,7 @@ const {
   normalizeEventDedupeKey,
   classifySport,
   hasExplicitCalendarDate,
+  isPlaceholderOrNonLive,
 } = mod;
 
 function resetMocks() {
@@ -1462,4 +1463,27 @@ test("settings schema is organized with valid i18n keys, broadcastDisplay defaul
   assert.equal(sportsHealth?.value, "2 leagues · CA");
   const specStr = JSON.stringify((ov.body as any).spec);
   assert.match(specStr, /\$t:drawer_broadcast/);
+});
+
+test("parseTitleTimestampMs parses tz-less 24h dates and explicit years, and filters layup lines", () => {
+  const nowMs = Date.parse("2026-12-25T23:55:00Z");
+
+  const clubber = parseTitleTimestampMs(
+    "Clubber 20: Doncaster Knights vs. Worcester Warriors (Champ Rugby, Round 7) - @ Nov 7 15:00",
+    nowMs,
+    "Live | Clubber.ie",
+  );
+  assert.equal(clubber, Date.parse("2026-11-07T15:00:00Z"));
+  assert.ok(clubber !== null && nowMs - clubber > 30 * 86400000, "Clubber Nov 7 slot must be expired");
+
+  const spfl = parseTitleTimestampMs(
+    "Scottish Premiership 02: Dundee FC vs. Aberdeen FC: Saturday, 15 February 2025 15:00",
+    nowMs,
+    "Live | SPFL",
+  );
+  assert.equal(spfl, Date.parse("2025-02-15T15:00:00Z"));
+  assert.ok(spfl !== null && nowMs - spfl > 365 * 86400000, "SPFL 2025 slot must keep explicit year and be expired");
+
+  assert.equal(isPlaceholderOrNonLive("ESPN+ 10: NBA Layup Lines @", false), true);
+  assert.equal(isPlaceholderOrNonLive("NBA: Pre-game Shootaround", false), true);
 });

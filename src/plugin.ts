@@ -597,6 +597,8 @@ const NON_LIVE_CUES = [
   "all-22",
   "skycam",
   "command center",
+  "layup lines",
+  "shootaround",
 ];
 
 const GENERIC_EVENT_WORDS = new Set([
@@ -1519,11 +1521,11 @@ const TS_AMPM_TZ_PAT = "(ET|EST|EDT|CT|CST|CDT|MT|MST|MDT|PT|PST|PDT|UTC|GMT|UK|
 const TS_H24_TZ_PAT = "(ET|EST|EDT|CT|CST|CDT|MT|MST|MDT|PT|PST|PDT|UTC|GMT|UK|BST|LONDON|CET|CEST|AEST|AEDT|SYDNEY|MELBOURNE|NZST|NZDT)";
 const TS_MON_DAY_12_RE = new RegExp(`\\b${TS_MON_PAT}\\s+(\\d{1,2})(?:\\s*,)?\\s+(\\d{1,2}):(\\d{2})\\s*(AM|PM)(?:\\s*${TS_AMPM_TZ_PAT})?\\b`, "i");
 const TS_DAY_MON_12_RE = new RegExp(`\\b(\\d{1,2})\\s+${TS_MON_PAT}\\s+(\\d{1,2}):(\\d{2})\\s*(AM|PM)(?:\\s*${TS_AMPM_TZ_PAT})?\\b`, "i");
-const TS_DAY_MON_24_RE = new RegExp(`\\b(\\d{1,2})\\s+${TS_MON_PAT}\\s+(\\d{1,2}):(\\d{2})(?!\\s*(?:AM|PM)\\b)\\s*${TS_H24_TZ_PAT}\\b`, "i");
-const TS_MON_DAY_24_RE = new RegExp(`\\b${TS_MON_PAT}\\s+(\\d{1,2})\\s+(\\d{1,2}):(\\d{2})(?!\\s*(?:AM|PM)\\b)\\s*${TS_H24_TZ_PAT}\\b`, "i");
+const TS_DAY_MON_24_RE = new RegExp(`\\b(\\d{1,2})\\s+${TS_MON_PAT}(?:,?\\s+(\\d{4}))?\\s+(\\d{1,2}):(\\d{2})(?!\\s*(?:AM|PM)\\b)(?:\\s*${TS_H24_TZ_PAT})?\\b`, "i");
+const TS_MON_DAY_24_RE = new RegExp(`\\b${TS_MON_PAT}\\s+(\\d{1,2})(?:,?\\s+(\\d{4}))?\\s+(\\d{1,2}):(\\d{2})(?!\\s*(?:AM|PM)\\b)(?:\\s*${TS_H24_TZ_PAT})?\\b`, "i");
 const TS_TIME_24_RE = /\b([01]?\d|2[0-3]):([0-5]\d)\b(?!\s*(?:am|pm)\b)/i;
 const TS_SLASH_DATE_RE = /\b(\d{1,2})\/(\d{1,2})\b/;
-const TS_UK_HINT_RE = /\b(uk|epl|premier league|ligue\s*1|serie a|bundesliga|la liga|efl|eu|fr|de|nl|championship|premiership)\b/i;
+const TS_UK_HINT_RE = /\b(uk|epl|premier league|ligue\s*1|serie a|bundesliga|la liga|efl|eu|fr|de|nl|championship|premiership|clubber|gaa|spfl|scottish)\b/i;
 const TS_SOLO_AMPM_RE = new RegExp(`(?:^|[\\s\\-:|/@])(\\d{1,2})(?::([0-5]\\d))?\\s*(am|pm)(?:\\s*${TS_AMPM_TZ_PAT})?\\b`, "i");
 const TS_EVENT_CUE_RE = /\b(?:live\s+event|vs\.?|v\.?|prelims|main\s+card|fight)\b|\s@\s/i;
 
@@ -1594,10 +1596,16 @@ function parseTitleTimestampMs(title: string, nowMs: number, groupTitle = ""): n
     const mon = MONTHS[dayMon24[2].slice(0, 3).toLowerCase()];
     if (mon === undefined) return null;
     const day = parseInt(dayMon24[1], 10);
-    const hour = parseInt(dayMon24[3], 10);
-    const min = parseInt(dayMon24[4], 10);
+    const hour = parseInt(dayMon24[4], 10);
+    const min = parseInt(dayMon24[5], 10);
     if (day < 1 || day > 31 || hour < 0 || hour > 23 || min < 0 || min > 59) return null;
-    return resolveYearUtc(mon, day, hour, min, dayMon24[5], nowMs);
+    const tz = dayMon24[6] || defaultTzForFeed(title, groupTitle);
+    if (dayMon24[3]) {
+      const yr = parseInt(dayMon24[3], 10);
+      const ms = Date.UTC(yr, mon, day, hour + tzOffsetHoursFromLabel(tz, yr, mon, day), min, 0);
+      return Number.isFinite(ms) ? ms : null;
+    }
+    return resolveYearUtc(mon, day, hour, min, tz, nowMs);
   }
 
   const monDay24 = title.match(TS_MON_DAY_24_RE);
@@ -1605,10 +1613,16 @@ function parseTitleTimestampMs(title: string, nowMs: number, groupTitle = ""): n
     const mon = MONTHS[monDay24[1].slice(0, 3).toLowerCase()];
     if (mon === undefined) return null;
     const day = parseInt(monDay24[2], 10);
-    const hour = parseInt(monDay24[3], 10);
-    const min = parseInt(monDay24[4], 10);
+    const hour = parseInt(monDay24[4], 10);
+    const min = parseInt(monDay24[5], 10);
     if (day < 1 || day > 31 || hour < 0 || hour > 23 || min < 0 || min > 59) return null;
-    return resolveYearUtc(mon, day, hour, min, monDay24[5], nowMs);
+    const tz = monDay24[6] || defaultTzForFeed(title, groupTitle);
+    if (monDay24[3]) {
+      const yr = parseInt(monDay24[3], 10);
+      const ms = Date.UTC(yr, mon, day, hour + tzOffsetHoursFromLabel(tz, yr, mon, day), min, 0);
+      return Number.isFinite(ms) ? ms : null;
+    }
+    return resolveYearUtc(mon, day, hour, min, tz, nowMs);
   }
 
   const time24 = title.match(TS_TIME_24_RE);
@@ -5326,6 +5340,7 @@ export {
   normalizeEventDedupeKey,
   classifySport,
   hasExplicitCalendarDate,
+  isPlaceholderOrNonLive,
 };
 
 (globalThis as unknown as { handle?: typeof handle }).handle = handle;
