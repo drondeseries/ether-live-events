@@ -4481,16 +4481,27 @@ export function handle(req: Request) {
         }
       }
     }
-    if ("leagues" in incoming || "region" in incoming || "broadcastDisplay" in incoming) {
+    if (
+      "leagues" in incoming ||
+      "region" in incoming ||
+      "broadcastDisplay" in incoming ||
+      "standingsDefaultLeague" in incoming
+    ) {
       const sportsCheck = validateSportsConfigure({
         ...(incoming.leagues !== undefined ? { leagues: incoming.leagues } : {}),
         ...(incoming.region !== undefined ? { region: incoming.region } : {}),
         ...(incoming.broadcastDisplay !== undefined ? { broadcastDisplay: incoming.broadcastDisplay } : {}),
+        ...(incoming.standingsDefaultLeague !== undefined
+          ? { standingsDefaultLeague: incoming.standingsDefaultLeague }
+          : {}),
       });
       if (sportsCheck.errors) {
         if (sportsCheck.errors["/leagues"]) errors.leagues = sportsCheck.errors["/leagues"];
         if (sportsCheck.errors["/region"]) errors.region = sportsCheck.errors["/region"];
         if (sportsCheck.errors["/broadcastDisplay"]) errors.broadcastDisplay = sportsCheck.errors["/broadcastDisplay"];
+        if (sportsCheck.errors["/standingsDefaultLeague"]) {
+          errors.standingsDefaultLeague = sportsCheck.errors["/standingsDefaultLeague"];
+        }
       }
     }
     return { status: 200, body: { errors } };

@@ -1139,3 +1139,96 @@ test("extractBroadcasts prioritizes primary TV networks over stream/secondary-la
     ["USA Network:tv", "FOX:tv", "FOX Deportes:tv", "Universo:stream"],
   );
 });
+
+test("standingsDefaultLeague supports preferred league, auto live-first selection, explicit override, and configure validation", () => {
+  const nbaRaw = JSON.parse(FIXTURES["basketball/nba/scoreboard"]);
+  const baseEv = nbaRaw.events[0];
+  const liveNba = JSON.parse(JSON.stringify(baseEv));
+  liveNba.id = "401999111";
+  liveNba.date = "2026-11-22T15:00Z";
+  liveNba.status = {
+    clock: 120,
+    displayClock: "2:00",
+    period: 3,
+    type: { id: "2", name: "STATUS_IN_PROGRESS", state: "in", completed: false, shortDetail: "3rd · 2:00" },
+  };
+  liveNba.competitions[0].date = liveNba.date;
+  liveNba.competitions[0].startDate = liveNba.date;
+  liveNba.competitions[0].status = liveNba.status;
+
+  const makeHandler = (settings: Record<string, unknown>) => {
+    const host = createMockHost({
+      settings,
+      nowMs: Date.parse("2026-11-22T15:15:00.000Z"),
+      httpOverride: (req) => {
+        if (req.url.includes("basketball/nba/scoreboard")) {
+          return { status: 200, headers: {}, body: JSON.stringify({ ...nbaRaw, events: [liveNba] }) };
+        }
+        if (req.url.includes("soccer/eng.1/scoreboard")) {
+          const eplRaw = JSON.parse(FIXTURES["soccer/eng.1/scoreboard"]);
+          return { status: 200, headers: {}, body: JSON.stringify({ ...eplRaw, events: [] }) };
+        }
+        if (req.url.includes("football/nfl/scoreboard")) {
+          const nflRaw = JSON.parse(FIXTURES["football/nfl/scoreboard"]);
+          const preEvents = nflRaw.events.map((e: any) => ({
+            ...e,
+            date: "2026-11-22T20:00Z",
+            status: {
+              clock: 0,
+              displayClock: "0:00",
+              period: 0,
+              type: { id: "1", name: "STATUS_SCHEDULED", state: "pre", completed: false, shortDetail: "3:00 PM ET" },
+            },
+            competitions: e.competitions.map((c: any) => ({
+              ...c,
+              date: "2026-11-22T20:00Z",
+              startDate: "2026-11-22T20:00Z",
+              status: {
+                clock: 0,
+                displayClock: "0:00",
+                period: 0,
+                type: { id: "1", name: "STATUS_SCHEDULED", state: "pre", completed: false, shortDetail: "3:00 PM ET" },
+              },
+            })),
+          }));
+          return { status: 200, headers: {}, body: JSON.stringify({ ...nflRaw, events: preEvents }) };
+        }
+        return null;
+      },
+    });
+    return { host, handle: createSportsHandler({ getEther: () => host.ether, now: host.now }) };
+  };
+
+  // Explicit preferred standings league ("nba")
+  const pref = makeHandler({ leagues: ["nfl", "nba", "epl"], region: "us", standingsDefaultLeague: "nba" });
+  const prefResp = pref.handle({ method: "GET", path: "/ether/v1/live/sports/standings" });
+  assert.equal(prefResp.status, 200);
+  assert.ok((prefResp.body as StandingsResponse).tables.length > 0);
+  assert.ok(pref.host.urls.some((u) => u.includes("basketball/nba/standings")));
+  assert.ok(!pref.host.urls.some((u) => u.includes("football/nfl/standings")));
+
+  // Auto mode picks live NBA over pre-game NFL
+  const auto = makeHandler({ leagues: ["nfl", "nba", "epl"], region: "us", standingsDefaultLeague: "auto" });
+  const autoResp = auto.handle({ method: "GET", path: "/ether/v1/live/sports/standings" });
+  assert.equal(autoResp.status, 200);
+  assert.ok((autoResp.body as StandingsResponse).tables.length > 0);
+  assert.ok(auto.host.urls.some((u) => u.includes("basketball/nba/standings")));
+  assert.ok(!auto.host.urls.some((u) => u.includes("football/nfl/standings")));
+
+  // Explicit ?league=epl overrides standingsDefaultLeague
+  const over = makeHandler({ leagues: ["nfl", "nba", "epl"], region: "us", standingsDefaultLeague: "nba" });
+  const overResp = over.handle({ method: "GET", path: "/ether/v1/live/sports/standings", query: { league: "epl" } });
+  assert.equal(overResp.status, 200);
+  assert.ok(over.host.urls.some((u) => u.includes("soccer/eng.1/standings")));
+  assert.ok(!over.host.urls.some((u) => u.includes("basketball/nba/standings")));
+
+  // /ether/configure rejects non-standings ("ufc") and unknown ("bogus") leagues
+  const cfg = makeHandler({ leagues: ["nfl", "nba", "epl"], region: "us" });
+  for (const bad of ["ufc", "bogus"]) {
+    const res = cfg.handle({ method: "POST", path: "/ether/configure", body: { standingsDefaultLeague: bad } });
+    assert.equal(res.status, 400, `expected 400 for standingsDefaultLeague=${bad}`);
+    assert.ok((res.body as any)?.error?.fields?.["/standingsDefaultLeague"]);
+  }
+  const okRes = cfg.handle({ method: "POST", path: "/ether/configure", body: { standingsDefaultLeague: "auto" } });
+  assert.equal(okRes.status, 200);
+});

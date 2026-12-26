@@ -53,10 +53,21 @@ export function normalizeBroadcastDisplay(raw: unknown): BroadcastDisplayMode {
   return "vela_only";
 }
 
+export function normalizeStandingsDefaultLeague(raw: unknown): string {
+  if (typeof raw === "string") {
+    const v = raw.trim().toLowerCase();
+    if (v === "" || v === "auto") return "auto";
+    const lg = resolveLeague(v);
+    if (lg && lg.supportsStandings) return lg.id;
+  }
+  return "auto";
+}
+
 export interface SportsSettings {
   leagues: string[];
   region: string;
   broadcastDisplay: BroadcastDisplayMode;
+  standingsDefaultLeague: string;
 }
 
 export interface SportsHandlerOptions {
@@ -114,12 +125,14 @@ export function parseSettings(raw: Record<string, unknown> | undefined): {
   leagues: LeagueConfig[];
   region: string;
   broadcastDisplay: BroadcastDisplayMode;
+  standingsDefaultLeague: string;
 } {
   const enabled = resolveEnabledLeagues(raw?.leagues);
   const leagues = enabled.length > 0 ? enabled : resolveEnabledLeagues(DEFAULT_LEAGUE_IDS);
   const region = normalizeRegion(raw?.region);
   const broadcastDisplay = normalizeBroadcastDisplay(raw?.broadcastDisplay);
-  return { leagues, region, broadcastDisplay };
+  const standingsDefaultLeague = normalizeStandingsDefaultLeague(raw?.standingsDefaultLeague);
+  return { leagues, region, broadcastDisplay, standingsDefaultLeague };
 }
 
 export function validateConfigureBody(body: unknown): {
@@ -184,10 +197,29 @@ export function validateConfigureBody(body: unknown): {
     }
   }
 
+  let standingsDefaultLeague = "auto";
+  if (obj.standingsDefaultLeague !== undefined && obj.standingsDefaultLeague !== "") {
+    if (typeof obj.standingsDefaultLeague !== "string") {
+      errors["/standingsDefaultLeague"] = "must be auto or a standings-capable league ID";
+    } else {
+      const val = obj.standingsDefaultLeague.trim().toLowerCase();
+      if (val === "auto") {
+        standingsDefaultLeague = "auto";
+      } else {
+        const lg = resolveLeague(val);
+        if (!lg || !lg.supportsStandings) {
+          errors["/standingsDefaultLeague"] = `unsupported standings league: ${obj.standingsDefaultLeague}`;
+        } else {
+          standingsDefaultLeague = lg.id;
+        }
+      }
+    }
+  }
+
   if (Object.keys(errors).length > 0) {
     return { errors };
   }
-  return { settings: { leagues: leagueIds, region, broadcastDisplay } };
+  return { settings: { leagues: leagueIds, region, broadcastDisplay, standingsDefaultLeague } };
 }
 
 function resolveRequestedLeagues(
@@ -290,7 +322,8 @@ export function createSportsHandler(
       const host = getEther();
       const baseSettings = host.settings?.get ? host.settings.get() : {};
       const rawSettings = req.settings ? { ...baseSettings, ...req.settings } : baseSettings;
-      const { leagues: enabledLeagues, region, broadcastDisplay } = parseSettings(rawSettings);
+      const { leagues: enabledLeagues, region, broadcastDisplay, standingsDefaultLeague } =
+        parseSettings(rawSettings);
       const rt: ProviderRuntime = {
         http: host.http,
         cache: new KvCache(host.kv, now),
@@ -464,8 +497,37 @@ export function createSportsHandler(
           }
           targetLeagues = resolved.leagues || [];
         } else {
-          const first = enabledLeagues.find((l) => l.supportsStandings);
-          targetLeagues = first ? [first] : [];
+          const standingsLeagues = enabledLeagues.filter((l) => l.supportsStandings);
+          let chosen: LeagueConfig | undefined;
+          if (standingsDefaultLeague !== "auto") {
+            chosen = standingsLeagues.find((l) => l.id === standingsDefaultLeague);
+          }
+          if (!chosen && standingsLeagues.length > 0) {
+            const nowMs = rt.now();
+            try {
+              const evResp = provider.getEvents(
+                {
+                  leagues: standingsLeagues,
+                  from: new Date(nowMs - 12 * 3600_000).toISOString(),
+                  to: new Date(nowMs + 12 * 3600_000).toISOString(),
+                  region,
+                  broadcastDisplay,
+                },
+                rt,
+              );
+              const events = evResp.events || [];
+              const live = events.find(
+                (e) => e.status.state === "in" || e.status.state === "delayed",
+              );
+              const pickId = live?.league.id || events[0]?.league.id;
+              if (pickId) {
+                chosen = standingsLeagues.find((l) => l.id === pickId);
+              }
+            } catch (err) {
+              throwIfFatalHostError(err);
+            }
+          }
+          targetLeagues = chosen ? [chosen] : standingsLeagues[0] ? [standingsLeagues[0]] : [];
         }
         const tables = provider.getStandings({ leagues: targetLeagues }, rt);
         const payload: StandingsResponse = { tables };
