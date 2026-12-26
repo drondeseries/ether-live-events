@@ -1,5 +1,5 @@
 {
-  "schema": 1, "kind": "screen", "renderer": 19,
+  "schema": 1, "kind": "screen", "renderer": 26,
   "requires": ["sections", "table", "lineGraph"],
   "screen": "sports", "page": "game", "version": "2.0.4",
   "title": "{src.game.event.title}", "presentation": "page",

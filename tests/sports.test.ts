@@ -209,7 +209,10 @@ test("manifest, settings schema, i18n, and 18 default leagues satisfy contract a
   // The screen is documents (docs/plugin-screens.md); its surfaces are the
   // player overlays, the alert toast and the Home row.
   assert.equal(screen.sections, undefined, "0.3.19 sections are gone");
-  assert.deepEqual(screen.pages, { index: "screens/sports.json", game: "screens/game.json" });
+  assert.deepEqual(screen.pages, {
+    index: "screens/sports.json",
+    game: ["screens/game.json", "screens/game-v19.json"],
+  });
   assert.deepEqual(
     manifest.ether.contributes.surfaces.map((s: any) => `${s.id}:${s.presentation}`),
     ["scorebug:playerOverlay", "ticker:playerOverlay", "alert:toast", "tonight:homeRow"],
