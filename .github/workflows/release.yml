@@ -1,0 +1,88 @@
+name: Pack & Release Plugin
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Branch, tag, or commit SHA to pack (defaults to triggered ref)
+        required: false
+        type: string
+        default: ""
+      upload_release_tag:
+        description: Optional GitHub release tag to upload the .etherpkg asset to
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  pack-release:
+    name: Check, Pack & Release
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      ETHER_IMAGE: ${{ vars.ETHER_IMAGE || 'ghcr.io/braedonsaunders/ether:beta' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || '' }}
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Run unit tests
+        run: npm test
+
+      - name: Extract ether CLI from container image
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          docker pull "$ETHER_IMAGE"
+          cid=$(docker create "$ETHER_IMAGE")
+          docker cp "$cid:/usr/lib/ether/ether" "$RUNNER_TEMP/bin/ether"
+          docker rm "$cid" >/dev/null
+          chmod +x "$RUNNER_TEMP/bin/ether"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      - name: Stage plugin
+        run: |
+          mkdir -p "$RUNNER_TEMP/plugin"
+          tar --exclude=.git --exclude=.github --exclude=dist --exclude=node_modules --exclude='*.etherpkg' -cf - . | tar -xf - -C "$RUNNER_TEMP/plugin"
+
+      - name: Conformance check
+        run: ether plugin check "$RUNNER_TEMP/plugin"
+
+      - name: Pack .etherpkg
+        id: pack
+        run: |
+          id=$(python3 -c 'import json;print(json.load(open("manifest.json"))["id"])')
+          ver=$(python3 -c 'import json;print(json.load(open("manifest.json"))["version"])')
+          out="$RUNNER_TEMP/$id-$ver.etherpkg"
+          ether plugin pack -o "$out" "$RUNNER_TEMP/plugin"
+          ether plugin check "$out"
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+          echo "version=$ver" >> "$GITHUB_OUTPUT"
+          echo "pkg=$out" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.pack.outputs.id }}-${{ steps.pack.outputs.version }}.etherpkg
+          path: ${{ steps.pack.outputs.pkg }}
+
+      - name: Upload to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.upload_release_tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_TAG: ${{ inputs.upload_release_tag || github.ref_name }}
+        run: |
+          test "$TARGET_TAG" = "v${{ steps.pack.outputs.version }}" || { echo "::error::tag $TARGET_TAG does not match manifest version ${{ steps.pack.outputs.version }}"; exit 1; }
+          if gh release view "$TARGET_TAG" >/dev/null 2>&1; then
+            gh release upload "$TARGET_TAG" "${{ steps.pack.outputs.pkg }}" --clobber
+          else
+            gh release create "$TARGET_TAG" "${{ steps.pack.outputs.pkg }}" --title "$TARGET_TAG" --notes "Sports & Live Events $TARGET_TAG" --latest
+          fi
