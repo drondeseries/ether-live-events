@@ -1,7 +1,7 @@
 {
   "broadcast_display_live_only": "Live games & Vela",
-  "broadcast_display_status": "Status line & Vela (default)",
-  "broadcast_display_vela_only": "Vela cards only (minimal scorebug)",
+  "broadcast_display_status": "Status line & Vela",
+  "broadcast_display_vela_only": "Vela cards only (default)",
   "col_channel": "Channel",
   "col_endpoint": "Host",
   "col_pipeline_step": "Pipeline step",

@@ -70,7 +70,7 @@
           "kind": "select",
           "label": "$t:setting_broadcast_display_label",
           "hint": "$t:setting_broadcast_display_hint",
-          "default": "status",
+          "default": "vela_only",
           "options": [
             { "value": "status", "label": "$t:broadcast_display_status" },
             { "value": "live_only", "label": "$t:broadcast_display_live_only" },

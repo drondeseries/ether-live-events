@@ -777,7 +777,7 @@ test("propagates fatal host errors, serves stale cache on transient errors, and 
   assert.deepEqual((goodCfg.body as any).settings, {
     leagues: ["nfl", "epl", "f1"],
     region: "ca",
-    broadcastDisplay: "status",
+    broadcastDisplay: "vela_only",
   });
 });
 
@@ -1048,8 +1048,13 @@ test("broadcastDisplay modes control broadcaster names in status.detail without 
     return createSportsHandler({ getEther: () => host.ether, now: host.now });
   };
 
-  // Default ("status"): appends broadcaster to both live and pre-game; post-game stays clean.
-  const statusEvents = (makeHandler()({ method: "GET", path: "/ether/v1/live/sports/events" }).body as EventsResponse).events;
+  // Default ("vela_only"): keeps status.detail clean for minimal Vela cards/scorebugs.
+  const defaultEvents = (makeHandler()({ method: "GET", path: "/ether/v1/live/sports/events" }).body as EventsResponse).events;
+  assert.equal(defaultEvents.find((e) => e.id === "nfl-999000111")?.status.detail, "Q4 · 2:14");
+  assert.equal(defaultEvents.find((e) => e.id === "nfl-401873070")?.status.detail, undefined);
+
+  // "status": appends broadcaster to both live and pre-game; post-game stays clean.
+  const statusEvents = (makeHandler("status")({ method: "GET", path: "/ether/v1/live/sports/events" }).body as EventsResponse).events;
   assert.equal(statusEvents.find((e) => e.id === "nfl-999000111")?.status.detail, "Q4 · 2:14 · FOX");
   assert.match(statusEvents.find((e) => e.id === "nfl-401873070")?.status.detail || "", /· CBS$/);
   assert.doesNotMatch(statusEvents.find((e) => e.id === "nfl-401873066")?.status.detail || "", /Prime Video/);
@@ -1058,9 +1063,4 @@ test("broadcastDisplay modes control broadcaster names in status.detail without 
   const liveOnlyEvents = (makeHandler("live_only")({ method: "GET", path: "/ether/v1/live/sports/events" }).body as EventsResponse).events;
   assert.equal(liveOnlyEvents.find((e) => e.id === "nfl-999000111")?.status.detail, "Q4 · 2:14 · FOX");
   assert.equal(liveOnlyEvents.find((e) => e.id === "nfl-401873070")?.status.detail, undefined);
-
-  // "vela_only": keeps status.detail clean for minimal Vela cards/scorebugs.
-  const velaOnlyEvents = (makeHandler("vela_only")({ method: "GET", path: "/ether/v1/live/sports/events" }).body as EventsResponse).events;
-  assert.equal(velaOnlyEvents.find((e) => e.id === "nfl-999000111")?.status.detail, "Q4 · 2:14");
-  assert.equal(velaOnlyEvents.find((e) => e.id === "nfl-401873070")?.status.detail, undefined);
 });

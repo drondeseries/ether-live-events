@@ -3694,15 +3694,10 @@ function resolveSourceConfig(req: Request): ResolvedSourceConfig {
   const usingAutoSelectedGroups = selectedSet.size === 0 && autoSelectLiveGroups;
   if (usingAutoSelectedGroups) {
     const nowMs = Date.now();
-    const excludedEtherGroups = new Set<string>();
     for (const src of etherSources) {
       for (const g of src.groups) {
-        if (!g.name) continue;
-        if (g.excluded) {
-          excludedEtherGroups.add(g.name.toLowerCase());
-          continue;
-        }
         if (
+          g.name &&
           !(hideAdultGroups && (g.adult || isAdultGroup(g.name))) &&
           isGroupInMarketScope(g.name, marketScope) &&
           isLikelyLiveEventGroup(g.name)
@@ -3720,7 +3715,6 @@ function resolveSourceConfig(req: Request): ResolvedSourceConfig {
       for (const g of cachedGroups) {
         if (
           g &&
-          !excludedEtherGroups.has(g.toLowerCase()) &&
           !(hideAdultGroups && isAdultGroup(g)) &&
           isGroupInMarketScope(g, marketScope) &&
           isLikelyLiveEventGroup(g)

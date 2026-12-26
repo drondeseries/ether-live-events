@@ -50,7 +50,7 @@ export function normalizeBroadcastDisplay(raw: unknown): BroadcastDisplayMode {
     const v = raw.trim().toLowerCase() as BroadcastDisplayMode;
     if (VALID_BROADCAST_DISPLAY.has(v)) return v;
   }
-  return "status";
+  return "vela_only";
 }
 
 export interface SportsSettings {
@@ -172,7 +172,7 @@ export function validateConfigureBody(body: unknown): {
     }
   }
 
-  let broadcastDisplay: BroadcastDisplayMode = "status";
+  let broadcastDisplay: BroadcastDisplayMode = "vela_only";
   if (obj.broadcastDisplay !== undefined && obj.broadcastDisplay !== "") {
     if (
       typeof obj.broadcastDisplay !== "string" ||

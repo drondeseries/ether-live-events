@@ -1252,8 +1252,9 @@ test("Ether IPTV uses only manually selected groups and enabled channels", () =>
     assert.equal(autoRes.status, 200);
     const autoRefs = ((autoRes.body as any).channels as any[]).map((c) => c.streamRef).sort();
     assert.deepEqual(autoRefs, [
+      "livetv-ref://src-infinity/xt:4201",
       "livetv-ref://src-infinity/xt:4202",
-    ], "default autoSelectLiveGroups must only auto-select enabled (non-excluded) live groups");
+    ], "default autoSelectLiveGroups must auto-select live/PPV groups from both enabled and granted excluded groups");
 
     // Manual selection of an excluded group still works and requests includeExcluded=true.
     const manualExclRes = handle({
@@ -1431,7 +1432,7 @@ test("settings schema is organized with valid i18n keys, broadcastDisplay defaul
 
   const allFields = schema.groups.flatMap((g: any) => g.fields);
   const bcast = allFields.find((f: any) => f.key === "broadcastDisplay");
-  assert.equal(bcast?.default, "status");
+  assert.equal(bcast?.default, "vela_only");
   assert.equal(allFields.find((f: any) => f.key === "televisedOnly"), undefined);
 
   const badBcast = handle({
