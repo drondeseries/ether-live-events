@@ -3785,7 +3785,7 @@ function computeLineupCacheKey(req: Request, cfg?: ResolvedSourceConfig): string
   const rulesSig = resolved.categoryRules.map((r) => `${r.sourceGroupLower}=>${r.targetCategory}`).join(",");
   const manualGroupSig = resolved.manuallySelectedGroups.join(",");
   const groupSig = `${resolved.selectedGroups.join(",")}|manual:${manualGroupSig}|${rulesSig}|${resolved.hideAdultGroups ? "1" : "0"}|${resolved.autoIncludeNewGroups ? "1" : "0"}|${resolved.autoSelectLiveGroups ? "1" : "0"}`;
-  return `lineup_v31_${getSetting(req, "tickarrMode", "on") === "on" ? "1" : "0"}_${fnv1aHex(`${resolved.sourceStrategy}|${sourceSig}|${groupSig}|${startNo}|${groupMode}|${filterMode}|${marketScope}|${eventDedupeMode}|${leadHours}|${afterHours}`)}`;
+  return `lineup_v32_${getSetting(req, "tickarrMode", "on") === "on" ? "1" : "0"}_${fnv1aHex(`${resolved.sourceStrategy}|${sourceSig}|${groupSig}|${startNo}|${groupMode}|${filterMode}|${marketScope}|${eventDedupeMode}|${leadHours}|${afterHours}`)}`;
 }
 
 function espnGameToLiveEvent(g: EspnGame, nowMs: number): StoredLiveEvent["event"] {
