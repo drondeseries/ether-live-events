@@ -1098,15 +1098,20 @@ test("Ether IPTV uses only manually selected groups and enabled channels", () =>
           channelCount: 4,
           groups: [
             { name: "Live Pay-Per View", channels: 1, excluded: true },
-            { name: "USA | ESPN+", channels: 1, excluded: true },
-            { name: "USA | Sports", channels: 1 },
+            { name: "USA | ESPN+", channels: 1, excluded: false },
+            { name: "USA | Sports", channels: 1, excluded: false },
             { name: "Fight Club 🥊", channels: 1, excluded: true },
           ],
         },
       ];
     },
-    channels(sourceId: string, opts: { groups?: string[]; cursor?: string }) {
+    channels(sourceId: string, opts: { groups?: string[]; cursor?: string; includeExcluded?: boolean }) {
       const requested = new Set(opts?.groups ?? []);
+      if (requested.has("Live Pay-Per View") || requested.has("Fight Club 🥊")) {
+        assert.equal(opts.includeExcluded, true, "manual selection of excluded group must request includeExcluded=true");
+      } else {
+        assert.equal(opts.includeExcluded, false, "non-excluded groups must request includeExcluded=false");
+      }
       const all = [
         {
           id: "ch-ppv-1",
@@ -1123,7 +1128,7 @@ test("Ether IPTV uses only manually selected groups and enabled channels", () =>
           name: "NHL: Boston Bruins at Toronto Maple Leafs",
           group: "USA | ESPN+",
           enabled: true,
-          excluded: true,
+          excluded: false,
           streamRef: "livetv-ref://src-infinity/xt:4202",
         },
         {
@@ -1247,9 +1252,31 @@ test("Ether IPTV uses only manually selected groups and enabled channels", () =>
     assert.equal(autoRes.status, 200);
     const autoRefs = ((autoRes.body as any).channels as any[]).map((c) => c.streamRef).sort();
     assert.deepEqual(autoRefs, [
-      "livetv-ref://src-infinity/xt:4201",
       "livetv-ref://src-infinity/xt:4202",
-    ], "default autoSelectLiveGroups must auto-select live/PPV groups when Included groups is empty");
+    ], "default autoSelectLiveGroups must only auto-select enabled (non-excluded) live groups");
+
+    // Manual selection of an excluded group still works and requests includeExcluded=true.
+    const manualExclRes = handle({
+      path: "/ether/channels.json",
+      settings: {
+        selectedGroups: ["Live Pay-Per View"],
+        tickarrMode: "on",
+        filterMode: "active_events",
+        eventLeadHours: 1,
+        eventAfterHours: 1,
+      },
+    });
+    assert.equal(manualExclRes.status, 200);
+    assert.deepEqual((manualExclRes.body as any).channels.map((c: any) => c.streamRef), ["livetv-ref://src-infinity/xt:4201"]);
+
+    // /ether/options/selectedGroups labels excluded groups while keeping the raw group name as value.
+    const optionsRes = handle({ path: "/ether/options/selectedGroups", settings: {} });
+    assert.equal(optionsRes.status, 200);
+    const options = optionsRes.body as Array<{ value: string; label: string }>;
+    const ppvOpt = options.find((o) => o.value === "Live Pay-Per View");
+    const espnOpt = options.find((o) => o.value === "USA | ESPN+");
+    assert.equal(ppvOpt?.label, "Live Pay-Per View (excluded in Live TV)");
+    assert.equal(espnOpt?.label, "USA | ESPN+");
 
     const testRes = handle({ path: "/ether/test", settings: {} });
     assert.equal(testRes.status, 200);

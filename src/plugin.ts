@@ -3221,18 +3221,18 @@ function parseEtherLiveTVFeeds(
     return { feeds: [], rawCount: 0, sourceGroups };
   }
   const groupMatches = compileGroupMatcher(selectedGroups);
-  const matchedGroups = src.groups
-    .map((g) => g.name)
-    .filter(
-      (name) =>
-        name &&
-        !(hideAdultGroups && isAdultGroup(name)) &&
-        isGroupInMarketScope(name, marketScope) &&
-        groupMatches(name),
-    );
+  const matchedGroupObjs = src.groups.filter(
+    (g) =>
+      g.name &&
+      !(hideAdultGroups && (g.adult || isAdultGroup(g.name))) &&
+      isGroupInMarketScope(g.name, marketScope) &&
+      groupMatches(g.name),
+  );
+  const matchedGroups = matchedGroupObjs.map((g) => g.name);
   if (matchedGroups.length === 0) {
     return { feeds: [], rawCount: 0, sourceGroups };
   }
+  const needsExcluded = matchedGroupObjs.some((g) => Boolean(g.excluded));
   const channels: EtherLiveTVChannel[] = [];
   let cursor: string | undefined;
   const seenCursors = new Set<string>();
@@ -3243,7 +3243,7 @@ function parseEtherLiveTVFeeds(
     }
     const raw = ether.livetv.channels(src.id, {
       groups: matchedGroups,
-      includeExcluded: true,
+      includeExcluded: needsExcluded,
       limit: 200,
       cursor,
     });
@@ -3694,10 +3694,15 @@ function resolveSourceConfig(req: Request): ResolvedSourceConfig {
   const usingAutoSelectedGroups = selectedSet.size === 0 && autoSelectLiveGroups;
   if (usingAutoSelectedGroups) {
     const nowMs = Date.now();
+    const excludedEtherGroups = new Set<string>();
     for (const src of etherSources) {
       for (const g of src.groups) {
+        if (!g.name) continue;
+        if (g.excluded) {
+          excludedEtherGroups.add(g.name.toLowerCase());
+          continue;
+        }
         if (
-          g.name &&
           !(hideAdultGroups && (g.adult || isAdultGroup(g.name))) &&
           isGroupInMarketScope(g.name, marketScope) &&
           isLikelyLiveEventGroup(g.name)
@@ -3715,6 +3720,7 @@ function resolveSourceConfig(req: Request): ResolvedSourceConfig {
       for (const g of cachedGroups) {
         if (
           g &&
+          !excludedEtherGroups.has(g.toLowerCase()) &&
           !(hideAdultGroups && isAdultGroup(g)) &&
           isGroupInMarketScope(g, marketScope) &&
           isLikelyLiveEventGroup(g)
@@ -3942,6 +3948,7 @@ function getLineup(req: Request, bypassCache = false, opts?: { bypassEspn?: bool
   const feeds: ParsedFeed[] = [];
   let rawCount = 0;
   const rawSourceGroups: string[] = [];
+  const autoCandidateGroups: string[] = [];
   let anySucceeded = false;
 
   for (let srcIdx = 0; srcIdx < sources.length; srcIdx++) {
@@ -3959,6 +3966,9 @@ function getLineup(req: Request, bypassCache = false, opts?: { bypassEspn?: bool
         anySucceeded = true;
         rawCount += res.rawCount;
         for (let i = 0; i < res.sourceGroups.length; i++) rawSourceGroups.push(res.sourceGroups[i]);
+        for (const g of src.groups) {
+          if (g.name && !g.excluded) autoCandidateGroups.push(g.name);
+        }
         if (sourceStrategy === "failover" && (res.feeds.length > 0 || (selectedGroups.length === 0 && res.sourceGroups.length > 0))) {
           break;
         }
@@ -3973,7 +3983,10 @@ function getLineup(req: Request, bypassCache = false, opts?: { bypassEspn?: bool
         }
         anySucceeded = true;
         rawCount += res.rawCount;
-        for (let i = 0; i < res.sourceGroups.length; i++) rawSourceGroups.push(res.sourceGroups[i]);
+        for (let i = 0; i < res.sourceGroups.length; i++) {
+          rawSourceGroups.push(res.sourceGroups[i]);
+          autoCandidateGroups.push(res.sourceGroups[i]);
+        }
         if (sourceStrategy === "failover" && (res.feeds.length > 0 || (selectedGroups.length === 0 && res.sourceGroups.length > 0))) {
           break;
         }
@@ -3999,7 +4012,10 @@ function getLineup(req: Request, bypassCache = false, opts?: { bypassEspn?: bool
         }
         anySucceeded = true;
         rawCount += res.rawCount;
-        for (let i = 0; i < res.sourceGroups.length; i++) rawSourceGroups.push(res.sourceGroups[i]);
+        for (let i = 0; i < res.sourceGroups.length; i++) {
+          rawSourceGroups.push(res.sourceGroups[i]);
+          autoCandidateGroups.push(res.sourceGroups[i]);
+        }
         if (sourceStrategy === "failover" && (res.feeds.length > 0 || (selectedGroups.length === 0 && res.sourceGroups.length > 0))) {
           break;
         }
@@ -4013,7 +4029,7 @@ function getLineup(req: Request, bypassCache = false, opts?: { bypassEspn?: bool
     throw new Error(sourceErrors.join("; "));
   }
 
-  updateKnownAndAutoGroups(sourcesSig, rawSourceGroups, autoIncludeNewGroups, hideAdultGroups, marketScope);
+  updateKnownAndAutoGroups(sourcesSig, autoCandidateGroups, autoIncludeNewGroups, hideAdultGroups, marketScope);
   const sourceGroups = sortDiscoveredGroups(rawSourceGroups, selectedGroups);
   const bypassEspn = Boolean(opts?.bypassEspn);
   const tickarrEnabled = getSetting(req, "tickarrMode", "on") === "on";
@@ -4681,6 +4697,17 @@ export function handle(req: Request) {
     }
     const rawQ = (req.query as Record<string, unknown> | undefined)?.q;
     const q = String(Array.isArray(rawQ) ? rawQ[0] ?? "" : rawQ ?? "").trim().toLowerCase();
+    const excludedGroupNames = new Set<string>();
+    const enabledGroupNames = new Set<string>();
+    for (const src of cfg.sources) {
+      if (src.kind !== "ether") continue;
+      for (const g of src.groups) {
+        if (!g.name) continue;
+        const low = g.name.toLowerCase();
+        if (g.excluded) excludedGroupNames.add(low);
+        else enabledGroupNames.add(low);
+      }
+    }
     const groups = discoverGroupsForSources(cfg, Date.now(), true).filter((g) => {
       if (cfg.hideAdultGroups && isAdultGroup(g)) return false;
       if (q && !g.toLowerCase().includes(q)) return false;
@@ -4689,7 +4716,14 @@ export function handle(req: Request) {
     const sorted = sortDiscoveredGroups(groups, cfg.selectedGroups);
     return {
       status: 200,
-      body: sorted.map((g) => ({ value: g, label: g })),
+      body: sorted.map((g) => {
+        const low = g.toLowerCase();
+        const isExcludedOnly = excludedGroupNames.has(low) && !enabledGroupNames.has(low);
+        return {
+          value: g,
+          label: isExcludedOnly ? `${g} (excluded in Live TV)` : g,
+        };
+      }),
     };
   }
 
