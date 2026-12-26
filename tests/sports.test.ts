@@ -1124,3 +1124,18 @@ test("single-day UTC query after midnight still includes live US late-night game
   assert.ok(ids.includes("nba-401909101"), `expected live game nba-401909101 in ${ids.join(", ")}`);
   assert.ok(ids.includes("nba-401910187"), `expected upcoming game nba-401910187 in ${ids.join(", ")}`);
 });
+
+test("extractBroadcasts prioritizes primary TV networks over stream/secondary-language feeds and dedupes aliases", () => {
+  const geo = [
+    { type: { shortName: "Subscription" }, media: { shortName: "Universo" }, region: "us" },
+    { type: { shortName: "TV" }, media: { shortName: "FOX Deportes" }, region: "us" },
+    { type: { shortName: "TV" }, media: { shortName: "USA Network" }, region: "us" },
+    { type: { shortName: "TV" }, media: { shortName: "FOX" }, region: "us" },
+  ];
+  const raw = [{ names: ["USA", "Universo"] }];
+  const us = extractBroadcasts(geo, raw, "us");
+  assert.deepEqual(
+    us.map((b) => `${b.name}:${b.kind}`),
+    ["USA Network:tv", "FOX:tv", "FOX Deportes:tv", "Universo:stream"],
+  );
+});
