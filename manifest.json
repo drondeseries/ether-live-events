@@ -1,8 +1,8 @@
 {
   "id": "community.live-events",
-  "version": "0.11.0",
+  "version": "0.11.1",
   "name": "Sports & Live Events",
-  "description": "Live sports scores, standings, schedules, and failover IPTV event channels across 18+ leagues.",
+  "description": "Switch Sports off first so you don't end up with two Sports screens. Live sports scores, standings, schedules, and failover IPTV event channels across 18+ leagues.",
   "ether": {
     "protocol": 1,
     "minEther": "0.3.21",
@@ -27,7 +27,6 @@
       }
     },
     "permissions": {
-      "livetv": "read",
       "network": [
         "operator",
         "site.api.espn.com",
