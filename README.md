@@ -3,7 +3,7 @@
 > **Switch Sports off first:** This plugin includes the Sports screen, scores, standings, and overlays. Disable the built-in **Sports** (`org.ether.sports`) plugin first so you don't end up with two Sports screens.
 
 A unified hosted TypeScript plugin for Ether combining:
-- **Live TV Sports & PPV Event Channels** (`livetv_source`): reads M3U playlists and Xtream Codes IPTV logins with multi-source failover, auto-selection of live/PPV event groups, and ESPN/Tickarr EPG enrichment. (Owner-granted Ether IPTV sources via `permissions.livetv: "read"` will return once Ether ships PR #2018.)
+- **Live TV Sports & PPV Event Channels** (`livetv_source`): reads owner-granted Ether IPTV sources through opaque `livetv-ref://` playback, plus optional M3U playlists and Xtream Codes IPTV logins, with multi-source failover, auto-selection of live/PPV event groups, and ESPN/Tickarr EPG enrichment.
 - **Sports Screen, Scores, Standings & Overlays** (merged from [`braedonsaunders/ether-plugin-sports`](https://github.com/braedonsaunders/ether-plugin-sports)): 18-league live scores, schedules, standings, teams, boxing fight cards, the `Sports` and `Game` screens, and 4 surfaces (`scorebug`, `ticker`, `alert`, `tonight`).
 
 ## Features

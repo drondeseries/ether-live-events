@@ -27,6 +27,7 @@
       }
     },
     "permissions": {
+      "livetv": "read",
       "network": [
         "operator",
         "site.api.espn.com",
